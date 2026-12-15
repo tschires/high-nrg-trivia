@@ -409,9 +409,12 @@ private object RoomStore {
         }
 
     fun start(code: String, user: FirebaseUser, questions: List<Question>, onComplete: (String?) -> Unit) {
-        val packed = questions.map { mapOf("category" to it.category, "text" to it.text, "answer" to it.answers[it.correct], "source" to it.source) }
-        db.collection("rooms").document(code).update(mapOf("status" to "playing", "questionIndex" to 0, "startedAt" to System.currentTimeMillis(), "questions" to packed))
-            .addOnSuccessListener { onComplete(null) }.addOnFailureListener { onComplete(it.localizedMessage ?: "Could not start the match.") }
+        val packed = questions.map { mapOf("category" to it.category, "text" to it.text, "source" to it.source) }
+        val roomRef = db.collection("rooms").document(code)
+        val batch = db.batch()
+        batch.update(roomRef, mapOf("status" to "playing", "questionIndex" to 0, "startedAt" to System.currentTimeMillis(), "questions" to packed))
+        questions.forEachIndexed { index, question -> batch.set(roomRef.collection("answerKeys").document(index.toString()), mapOf("answer" to question.answers[question.correct])) }
+        batch.commit().addOnSuccessListener { onComplete(null) }.addOnFailureListener { onComplete(it.localizedMessage ?: "Could not start the match.") }
     }
 
     fun advance(code: String, index: Int, total: Int, onComplete: (String?) -> Unit) {
@@ -434,16 +437,21 @@ private object RoomStore {
         val code = "GLOBAL-MIX"
         val roomRef = db.collection("rooms").document(code)
         roomRef.get().addOnSuccessListener { room ->
-            val packed = questions.map { mapOf("category" to it.category, "text" to it.text, "answer" to it.answers[it.correct], "source" to it.source) }
+            val packed = questions.map { mapOf("category" to it.category, "text" to it.text, "source" to it.source) }
             val updates = mutableMapOf<String, Any>()
+            var resetQuestions = false
             if (!room.exists()) {
                 updates["hostUid"] = user.uid; updates["visibility"] = "global"; updates["status"] = "playing"; updates["questionIndex"] = 0; updates["startedAt"] = System.currentTimeMillis(); updates["questions"] = packed
+                resetQuestions = true
             } else if (room.getString("hostUid").isNullOrBlank()) {
                 updates["hostUid"] = user.uid
                 updates["status"] = "playing"; updates["startedAt"] = System.currentTimeMillis()
-                if (room.getString("status") == "results") { updates["questionIndex"] = 0; updates["questions"] = packed }
+                if (room.getString("status") == "results") { updates["questionIndex"] = 0; updates["questions"] = packed; resetQuestions = true }
             }
-            val write = if (!room.exists()) roomRef.set(updates) else if (updates.isEmpty()) com.google.android.gms.tasks.Tasks.forResult(null) else roomRef.update(updates)
+            val batch = db.batch()
+            if (!room.exists()) batch.set(roomRef, updates) else if (updates.isNotEmpty()) batch.update(roomRef, updates)
+            if (resetQuestions) questions.forEachIndexed { index, question -> batch.set(roomRef.collection("answerKeys").document(index.toString()), mapOf("answer" to question.answers[question.correct])) }
+            val write = if (!room.exists() || updates.isNotEmpty() || resetQuestions) batch.commit() else com.google.android.gms.tasks.Tasks.forResult(null)
             write.addOnSuccessListener {
                 roomRef.collection("players").document(user.uid).set(mapOf("name" to name, "avatar" to if (avatar.startsWith("uri:")) "avatar_neon_runner" else avatar))
                     .addOnSuccessListener { onComplete(code, null) }

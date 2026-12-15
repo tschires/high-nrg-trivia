@@ -31,9 +31,8 @@ exports.submitAnswer = onCall(async (request) => {
     throw new HttpsError("failed-precondition", "That question is no longer active.");
   }
 
-  const questions = Array.isArray(roomData.questions) ? roomData.questions : [];
-  const question = questions[questionIndex];
-  const correctAnswer = String(question?.answer || "").trim();
+  const answerKey = await roomRef.collection("answerKeys").doc(String(questionIndex)).get();
+  const correctAnswer = String(answerKey.data()?.answer || "").trim();
   if (!correctAnswer) throw new HttpsError("failed-precondition", "This question has no answer key.");
 
   const correct = normalize(answer) === normalize(correctAnswer);

@@ -33,6 +33,13 @@ service cloud.firestore {
         // Answer writes are performed by the secure submitAnswer function.
         allow create, update, delete: if false;
       }
+
+      match /answerKeys/{questionIndex} {
+        allow read: if false;
+        allow create, update: if request.auth != null
+                              && get(/databases/$(database)/documents/rooms/$(roomId)).data.hostUid == request.auth.uid;
+        allow delete: if false;
+      }
     }
   }
 }
