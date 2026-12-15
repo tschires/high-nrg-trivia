@@ -1005,6 +1005,8 @@ private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: Li
         val timeExpired = session.status == "playing" && timeLeft == 0
         if ((everyoneAnswered || timeExpired) && isHost && !advancing) {
             advancing = true
+            // Give every player time to see the result and correct answer.
+            delay(if (everyoneAnswered) 2500L else 1800L)
             RoomStore.advance(code, session.questionIndex, session.questions.size) { errorMessage = it ?: ""; advancing = false }
         }
     }
@@ -1047,7 +1049,7 @@ private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: Li
         if (submitted) {
             Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = if (answerCorrect == true) Color(0xFF163D18) else Purple), modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) {
                 Column(Modifier.padding(16.dp)) {
-                    Text(if (answerCorrect == true) "CORRECT! +100 POINTS" else "NOT QUITE", color = if (answerCorrect == true) Neon else Coral, fontWeight = FontWeight.Black, fontSize = 15.sp)
+                    Text(if (answerCorrect == null) "CHECKING ANSWER…" else if (answerCorrect == true) "CORRECT! +100 POINTS" else "NOT QUITE", color = if (answerCorrect == true) Neon else Coral, fontWeight = FontWeight.Black, fontSize = 15.sp)
                     if (answerCorrect != true && correctAnswer.isNotBlank()) Text("Correct answer: $correctAnswer", color = Ink, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp))
                 }
             }
