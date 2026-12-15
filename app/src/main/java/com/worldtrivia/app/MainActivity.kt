@@ -9,6 +9,7 @@ import android.view.HapticFeedbackConstants
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -576,6 +578,7 @@ fun ResultsScreen(score: Int, correct: Int, total: Int, onHome: () -> Unit) {
 @Composable
 fun GameScreen(pack: String, onBack: () -> Unit, onFinish: (Int, Int, Int) -> Unit) {
     val context = LocalContext.current
+    BackHandler { onBack() }
     val questions by produceState<List<Question>>(initialValue = emptyList(), key1 = context to pack) {
         value = withContext(Dispatchers.Default) { QuestionBank.load(context, pack).take(5) }
     }
@@ -640,8 +643,8 @@ fun GameScreen(pack: String, onBack: () -> Unit, onFinish: (Int, Int, Int) -> Un
         }
     }
 
-    Column(Modifier.fillMaxSize().padding(horizontal = 22.dp)) {
-        Spacer(Modifier.height(24.dp))
+    Column(Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 22.dp)) {
+        Spacer(Modifier.height(16.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Ink, modifier = Modifier.size(24.dp).clickable { onBack() })
             Spacer(Modifier.weight(1f)); Text("ROUND ${questionIndex + 1} / ${questions.size}", color = Muted, fontWeight = FontWeight.Bold, fontSize = 12.sp)
