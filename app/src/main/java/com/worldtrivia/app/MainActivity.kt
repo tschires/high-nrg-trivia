@@ -94,6 +94,7 @@ data class Question(val category: String, val text: String, val answers: List<St
 private data class RawQuestion(val category: String, val text: String, val answer: String, val source: String)
 private data class PlayerStats(val games: Int, val points: Int, val correct: Int, val answered: Int, val streak: Int)
 private data class AppSettings(val sound: Boolean, val haptics: Boolean)
+private data class ProfilePrivacy(val publicProfile: Boolean, val showAge: Boolean, val showLocation: Boolean, val showBio: Boolean)
 
 private object Feedback {
     private fun play(context: Context, resource: Int, volume: Float) {
@@ -162,6 +163,17 @@ private object ProfileStore {
     private const val PREFS = "high_nrg_profile"
     fun name(context: Context): String = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("name", "Player 842") ?: "Player 842"
     fun saveName(context: Context, name: String) { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("name", name.trim()).apply() }
+    fun age(context: Context): String = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("age", "") ?: ""
+    fun location(context: Context): String = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("location", "") ?: ""
+    fun bio(context: Context): String = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("bio", "") ?: ""
+    fun saveProfile(context: Context, name: String, age: String, location: String, bio: String) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString("name", name.trim())
+            .putString("age", age.trim())
+            .putString("location", location.trim())
+            .putString("bio", bio.trim())
+            .apply()
+    }
     fun avatar(context: Context): String = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("avatar", "avatar_neon_runner") ?: "avatar_neon_runner"
     fun saveAvatar(context: Context, avatar: String) { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("avatar", avatar).apply() }
 }
@@ -204,6 +216,23 @@ private object SettingsStore {
     }
     fun setSound(context: Context, enabled: Boolean) { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("sound", enabled).apply() }
     fun setHaptics(context: Context, enabled: Boolean) { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("haptics", enabled).apply() }
+}
+
+private object PrivacyStore {
+    private const val PREFS = "high_nrg_privacy"
+    fun read(context: Context): ProfilePrivacy {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return ProfilePrivacy(
+            publicProfile = prefs.getBoolean("public_profile", true),
+            showAge = prefs.getBoolean("show_age", false),
+            showLocation = prefs.getBoolean("show_location", false),
+            showBio = prefs.getBoolean("show_bio", false)
+        )
+    }
+    fun setPublicProfile(context: Context, enabled: Boolean) { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("public_profile", enabled).apply() }
+    fun setShowAge(context: Context, enabled: Boolean) { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("show_age", enabled).apply() }
+    fun setShowLocation(context: Context, enabled: Boolean) { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("show_location", enabled).apply() }
+    fun setShowBio(context: Context, enabled: Boolean) { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("show_bio", enabled).apply() }
 }
 
 class MainActivity : ComponentActivity() {
@@ -429,15 +458,27 @@ fun ProfileScreen(onTab: (String) -> Unit, onSettings: () -> Unit, onAvatar: () 
     val context = LocalContext.current
     val stats = StatsStore.read(context)
     var playerName by remember { mutableStateOf(ProfileStore.name(context)) }
+    var age by remember { mutableStateOf(ProfileStore.age(context)) }
+    var location by remember { mutableStateOf(ProfileStore.location(context)) }
+    var bio by remember { mutableStateOf(ProfileStore.bio(context)) }
     val avatarId = ProfileStore.avatar(context)
     Column(Modifier.fillMaxSize().padding(horizontal = 22.dp)) {
         Spacer(Modifier.height(32.dp)); Row(verticalAlignment = Alignment.CenterVertically) { Text("YOUR PROFILE", color = Neon, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp, modifier = Modifier.weight(1f)); Icon(Icons.Default.Settings, contentDescription = "Settings", tint = Muted, modifier = Modifier.size(22.dp).clickable { onSettings() }) }
-        Spacer(Modifier.height(18.dp)); Row(verticalAlignment = Alignment.CenterVertically) { PlayerAvatar(avatarId, Modifier.size(68.dp).clip(CircleShape).border(2.dp, Neon, CircleShape).clickable { onAvatar() }); Spacer(Modifier.width(16.dp)); Column { Text(playerName, color = Ink, fontWeight = FontWeight.Black, fontSize = 24.sp); Text("Ready to go global", color = Muted); Text("Tap avatar to change", color = Neon, fontSize = 11.sp, fontWeight = FontWeight.Bold) } }
-        OutlinedTextField(value = playerName, onValueChange = { playerName = it }, label = { Text("Player name") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 18.dp), colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Neon, unfocusedBorderColor = Muted, focusedLabelColor = Neon, cursorColor = Neon, focusedTextColor = Ink, unfocusedTextColor = Ink))
-        NrgButton(text = "SAVE PROFILE", onClick = { ProfileStore.saveName(context, playerName) }, modifier = Modifier.fillMaxWidth().padding(top = 10.dp))
-        Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Purple), modifier = Modifier.fillMaxWidth().padding(top = 24.dp)) { Column(Modifier.padding(20.dp)) { Text("CURRENT STREAK", color = Neon, fontWeight = FontWeight.Bold, fontSize = 11.sp); Text("${stats.streak} games", color = Ink, fontWeight = FontWeight.Black, fontSize = 32.sp); Text("Keep playing to build your streak.", color = Muted); LinearProgressIndicator(progress = { (stats.streak.coerceAtMost(10) / 10f) }, modifier = Modifier.fillMaxWidth().padding(top = 14.dp).height(8.dp).clip(CircleShape), color = Neon, trackColor = DarkPurple) } }
-        Row(Modifier.fillMaxWidth().padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) { listOf(stats.points.toString() to "Total points", (if (stats.answered == 0) 0 else stats.correct * 100 / stats.answered).toString() + "%" to "Accuracy").forEach { (value, label) -> Card(Modifier.weight(1f), shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Surface)) { Column(Modifier.padding(16.dp)) { Text(value, color = Neon, fontWeight = FontWeight.Black, fontSize = 22.sp); Text(label, color = Muted, fontSize = 11.sp) } } } }
-        Spacer(Modifier.weight(1f)); BottomNav(selected = "profile", onTab = onTab); Spacer(Modifier.height(18.dp))
+        LazyColumn(contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp), modifier = Modifier.weight(1f)) {
+            item {
+                Spacer(Modifier.height(18.dp)); Row(verticalAlignment = Alignment.CenterVertically) { PlayerAvatar(avatarId, Modifier.size(96.dp).clip(CircleShape).border(3.dp, Neon, CircleShape).clickable { onAvatar() }); Spacer(Modifier.width(16.dp)); Column { Text(playerName, color = Ink, fontWeight = FontWeight.Black, fontSize = 24.sp); Text("Ready to go global", color = Muted); Text("Tap avatar to change", color = Neon, fontSize = 11.sp, fontWeight = FontWeight.Bold) } }
+                OutlinedTextField(value = playerName, onValueChange = { playerName = it }, label = { Text("Player name") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 18.dp), colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Neon, unfocusedBorderColor = Muted, focusedLabelColor = Neon, cursorColor = Neon, focusedTextColor = Ink, unfocusedTextColor = Ink))
+                Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(value = age, onValueChange = { age = it.filter(Char::isDigit).take(3) }, label = { Text("Age") }, singleLine = true, modifier = Modifier.weight(0.35f), colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Neon, unfocusedBorderColor = Muted, focusedLabelColor = Neon, cursorColor = Neon, focusedTextColor = Ink, unfocusedTextColor = Ink))
+                    OutlinedTextField(value = location, onValueChange = { location = it }, label = { Text("Location") }, singleLine = true, modifier = Modifier.weight(0.65f), colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Neon, unfocusedBorderColor = Muted, focusedLabelColor = Neon, cursorColor = Neon, focusedTextColor = Ink, unfocusedTextColor = Ink))
+                }
+                OutlinedTextField(value = bio, onValueChange = { bio = it.take(120) }, label = { Text("Short bio") }, placeholder = { Text("Tell players about you") }, minLines = 2, maxLines = 3, modifier = Modifier.fillMaxWidth().padding(top = 10.dp), colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Neon, unfocusedBorderColor = Muted, focusedLabelColor = Neon, cursorColor = Neon, focusedTextColor = Ink, unfocusedTextColor = Ink))
+                NrgButton(text = "SAVE PROFILE", onClick = { ProfileStore.saveProfile(context, playerName, age, location, bio) }, modifier = Modifier.fillMaxWidth().padding(top = 10.dp))
+                Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Purple), modifier = Modifier.fillMaxWidth().padding(top = 24.dp)) { Column(Modifier.padding(20.dp)) { Text("CURRENT STREAK", color = Neon, fontWeight = FontWeight.Bold, fontSize = 11.sp); Text("${stats.streak} games", color = Ink, fontWeight = FontWeight.Black, fontSize = 32.sp); Text("Keep playing to build your streak.", color = Muted); LinearProgressIndicator(progress = { (stats.streak.coerceAtMost(10) / 10f) }, modifier = Modifier.fillMaxWidth().padding(top = 14.dp).height(8.dp).clip(CircleShape), color = Neon, trackColor = DarkPurple) } }
+                Row(Modifier.fillMaxWidth().padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) { listOf(stats.points.toString() to "Total points", (if (stats.answered == 0) 0 else stats.correct * 100 / stats.answered).toString() + "%" to "Accuracy").forEach { (value, label) -> Card(Modifier.weight(1f), shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Surface)) { Column(Modifier.padding(16.dp)) { Text(value, color = Neon, fontWeight = FontWeight.Black, fontSize = 22.sp); Text(label, color = Muted, fontSize = 11.sp) } } } }
+            }
+        }
+        BottomNav(selected = "profile", onTab = onTab); Spacer(Modifier.height(18.dp))
     }
 }
 
@@ -477,6 +518,7 @@ fun AvatarScreen(onBack: () -> Unit) {
 fun SettingsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     var settings by remember { mutableStateOf(SettingsStore.read(context)) }
+    var privacy by remember { mutableStateOf(PrivacyStore.read(context)) }
     Column(Modifier.fillMaxSize().padding(horizontal = 22.dp)) {
         Spacer(Modifier.height(32.dp)); Row(verticalAlignment = Alignment.CenterVertically) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Ink, modifier = Modifier.size(24.dp).clickable { onBack() }); Spacer(Modifier.width(14.dp)); Text("SETTINGS", color = Neon, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp) }
         Text("Make it yours.", color = Ink, fontWeight = FontWeight.Black, fontSize = 34.sp, modifier = Modifier.padding(top = 22.dp))
@@ -484,6 +526,16 @@ fun SettingsScreen(onBack: () -> Unit) {
             Column(Modifier.padding(horizontal = 18.dp, vertical = 8.dp)) {
                 Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text("Sound effects", color = Ink, fontWeight = FontWeight.Bold); Text("Button taps and answer sounds", color = Muted, fontSize = 12.sp) }; Switch(checked = settings.sound, onCheckedChange = { SettingsStore.setSound(context, it); settings = settings.copy(sound = it) }, colors = SwitchDefaults.colors(checkedThumbColor = Black, checkedTrackColor = Neon, uncheckedThumbColor = Muted, uncheckedTrackColor = DarkPurple)) }
                 Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text("Haptic feedback", color = Ink, fontWeight = FontWeight.Bold); Text("Vibration for taps and answers", color = Muted, fontSize = 12.sp) }; Switch(checked = settings.haptics, onCheckedChange = { SettingsStore.setHaptics(context, it); settings = settings.copy(haptics = it) }, colors = SwitchDefaults.colors(checkedThumbColor = Black, checkedTrackColor = Neon, uncheckedThumbColor = Muted, uncheckedTrackColor = DarkPurple)) }
+            }
+        }
+        Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth().padding(top = 14.dp)) {
+            Column(Modifier.padding(horizontal = 18.dp, vertical = 8.dp)) {
+                Text("Profile privacy", color = Neon, fontWeight = FontWeight.Black, fontSize = 16.sp, modifier = Modifier.padding(top = 10.dp))
+                Text("Choose what can be visible when online profiles arrive.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp, bottom = 4.dp))
+                Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text("Public profile", color = Ink, fontWeight = FontWeight.Bold); Text("Allow your profile in global features", color = Muted, fontSize = 12.sp) }; Switch(checked = privacy.publicProfile, onCheckedChange = { PrivacyStore.setPublicProfile(context, it); privacy = privacy.copy(publicProfile = it) }, colors = SwitchDefaults.colors(checkedThumbColor = Black, checkedTrackColor = Neon, uncheckedThumbColor = Muted, uncheckedTrackColor = DarkPurple)) }
+                Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text("Show age", color = Ink, fontWeight = FontWeight.Bold); Text("Keep your age hidden by default", color = Muted, fontSize = 12.sp) }; Switch(checked = privacy.showAge, onCheckedChange = { PrivacyStore.setShowAge(context, it); privacy = privacy.copy(showAge = it) }, colors = SwitchDefaults.colors(checkedThumbColor = Black, checkedTrackColor = Neon, uncheckedThumbColor = Muted, uncheckedTrackColor = DarkPurple)) }
+                Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text("Show location", color = Ink, fontWeight = FontWeight.Bold); Text("Share only a general location if desired", color = Muted, fontSize = 12.sp) }; Switch(checked = privacy.showLocation, onCheckedChange = { PrivacyStore.setShowLocation(context, it); privacy = privacy.copy(showLocation = it) }, colors = SwitchDefaults.colors(checkedThumbColor = Black, checkedTrackColor = Neon, uncheckedThumbColor = Muted, uncheckedTrackColor = DarkPurple)) }
+                Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text("Show bio", color = Ink, fontWeight = FontWeight.Bold); Text("Control whether your bio appears publicly", color = Muted, fontSize = 12.sp) }; Switch(checked = privacy.showBio, onCheckedChange = { PrivacyStore.setShowBio(context, it); privacy = privacy.copy(showBio = it) }, colors = SwitchDefaults.colors(checkedThumbColor = Black, checkedTrackColor = Neon, uncheckedThumbColor = Muted, uncheckedTrackColor = DarkPurple)) }
             }
         }
         Spacer(Modifier.weight(1f)); Text("Settings are saved on this phone.", color = Muted, fontSize = 12.sp); Spacer(Modifier.height(24.dp))
