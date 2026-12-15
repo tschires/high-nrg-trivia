@@ -257,6 +257,13 @@ fun HighNRGTriviaApp() {
         delay(4000)
         appReady = true
     }
+    BackHandler(enabled = appReady && screen != "game" && (screen != "home" || tab != "home")) {
+        if (screen != "home") {
+            screen = "home"
+        } else {
+            tab = "home"
+        }
+    }
     Surface(modifier = Modifier.fillMaxSize(), color = Canvas) {
         if (!appReady) {
             LaunchScreen()
