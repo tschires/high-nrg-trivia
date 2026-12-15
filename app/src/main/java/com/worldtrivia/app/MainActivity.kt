@@ -126,7 +126,7 @@ private object QuestionBank {
         }
         val answerPool = raw.map { it.answer }.distinct()
         val random = kotlin.random.Random(System.nanoTime())
-        return raw.shuffled().take(3).mapNotNull { item ->
+        return raw.shuffled().take(5).mapNotNull { item ->
             val answer = item.answer
             val distractors = buildList {
                 while (size < 3) {
@@ -569,7 +569,7 @@ fun ResultsScreen(score: Int, correct: Int, total: Int, onHome: () -> Unit) {
         Spacer(Modifier.height(28.dp)); Box(Modifier.size(140.dp).clip(CircleShape).background(Neon), contentAlignment = Alignment.Center) { Text(score.toString(), color = Black, fontWeight = FontWeight.Black, fontSize = 42.sp) }
         Text("POINTS", color = Muted, fontWeight = FontWeight.Bold, fontSize = 12.sp, letterSpacing = 1.5.sp)
         Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth().padding(top = 26.dp)) { Row(Modifier.padding(20.dp), horizontalArrangement = Arrangement.SpaceEvenly) { Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) { Text("$correct / $total", color = Neon, fontWeight = FontWeight.Black, fontSize = 22.sp); Text("Correct", color = Muted, fontSize = 12.sp) }; Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) { Text("+${correct * 100}", color = Neon, fontWeight = FontWeight.Black, fontSize = 22.sp); Text("Streak XP", color = Muted, fontSize = 12.sp) } } }
-        Spacer(Modifier.weight(1f)); NrgButton(text = "PLAY AGAIN", onClick = onHome, modifier = Modifier.fillMaxWidth()); Spacer(Modifier.height(14.dp)); Text("Your results were saved to your profile.", color = Muted, fontSize = 12.sp); Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.weight(1f)); NrgButton(text = "RETURN TO MAIN MENU", onClick = onHome, modifier = Modifier.fillMaxWidth()); Spacer(Modifier.height(14.dp)); Text("Your results were saved to your profile.", color = Muted, fontSize = 12.sp); Spacer(Modifier.height(24.dp))
     }
 }
 
@@ -577,7 +577,7 @@ fun ResultsScreen(score: Int, correct: Int, total: Int, onHome: () -> Unit) {
 fun GameScreen(pack: String, onBack: () -> Unit, onFinish: (Int, Int, Int) -> Unit) {
     val context = LocalContext.current
     val questions by produceState<List<Question>>(initialValue = emptyList(), key1 = context to pack) {
-        value = withContext(Dispatchers.Default) { QuestionBank.load(context, pack).take(3) }
+        value = withContext(Dispatchers.Default) { QuestionBank.load(context, pack).take(5) }
     }
     var loadingProgress by remember { mutableFloatStateOf(0.08f) }
     var questionIndex by remember { mutableIntStateOf(0) }
@@ -696,7 +696,7 @@ fun GameScreen(pack: String, onBack: () -> Unit, onFinish: (Int, Int, Int) -> Un
         } else {
             LinearProgressIndicator(progress = { timeLeft / 30f }, modifier = Modifier.fillMaxWidth().height(8.dp).clip(CircleShape), color = if (timeLeft <= 5) Coral else Neon, trackColor = DarkPurple)
             Spacer(Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Default.Timer, contentDescription = null, tint = if (timeLeft <= 5) Coral else Neon, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("$timeLeft seconds", color = if (timeLeft <= 5) Coral else Muted, fontWeight = if (timeLeft <= 5) FontWeight.Bold else FontWeight.Normal, fontSize = 13.sp); Spacer(Modifier.weight(1f)); Text("1,284 playing now", color = Muted, fontSize = 13.sp) }
+            Row(verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Default.Timer, contentDescription = null, tint = if (timeLeft <= 5) Coral else Neon, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("$timeLeft seconds", color = if (timeLeft <= 5) Coral else Muted, fontWeight = if (timeLeft <= 5) FontWeight.Bold else FontWeight.Normal, fontSize = 13.sp); Spacer(Modifier.weight(1f)); Text("LOCAL ROUND", color = Muted, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
         }
         Spacer(Modifier.height(24.dp))
     }
