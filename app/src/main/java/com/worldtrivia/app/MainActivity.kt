@@ -103,10 +103,15 @@ private val Coral = Neon
 
 data class Question(val category: String, val text: String, val answers: List<String>, val correct: Int, val source: String)
 private data class RawQuestion(val category: String, val text: String, val answer: String, val source: String)
-private data class PlayerStats(val games: Int, val points: Int, val correct: Int, val answered: Int, val streak: Int)
+private data class PlayerStats(val localGames: Int, val localPoints: Int, val localCorrect: Int, val localAnswered: Int, val globalGames: Int, val globalPoints: Int, val globalCorrect: Int, val globalAnswered: Int, val streak: Int) {
+    val games: Int get() = localGames + globalGames
+    val points: Int get() = localPoints + globalPoints
+    val correct: Int get() = localCorrect + globalCorrect
+    val answered: Int get() = localAnswered + globalAnswered
+}
 private data class AppSettings(val sound: Boolean, val haptics: Boolean)
 private data class ProfilePrivacy(val publicProfile: Boolean, val showAge: Boolean, val showLocation: Boolean, val showBio: Boolean)
-private data class CloudRanking(val uid: String, val name: String, val points: Int, val avatar: String)
+private data class CloudRanking(val uid: String, val name: String, val localPoints: Int, val globalPoints: Int, val totalPoints: Int, val avatar: String)
 private data class RoomPlayer(val uid: String, val name: String, val avatar: String)
 private data class PublicRoom(val code: String, val playerCount: Int)
 private data class MultiplayerQuestion(val category: String, val text: String, val answer: String, val source: String)
@@ -161,24 +166,35 @@ private object StatsStore {
     private const val PREFS = "high_nrg_stats"
     fun read(context: Context): PlayerStats {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        return PlayerStats(prefs.getInt("games", 0), prefs.getInt("points", 0), prefs.getInt("correct", 0), prefs.getInt("answered", 0), prefs.getInt("streak", 0))
+        val hasSplitStats = prefs.contains("local_points") || prefs.contains("global_points")
+        return if (hasSplitStats) PlayerStats(prefs.getInt("local_games", 0), prefs.getInt("local_points", 0), prefs.getInt("local_correct", 0), prefs.getInt("local_answered", 0), prefs.getInt("global_games", 0), prefs.getInt("global_points", 0), prefs.getInt("global_correct", 0), prefs.getInt("global_answered", 0), prefs.getInt("streak", 0))
+        else PlayerStats(prefs.getInt("games", 0), prefs.getInt("points", 0), prefs.getInt("correct", 0), prefs.getInt("answered", 0), 0, 0, 0, 0, prefs.getInt("streak", 0))
     }
-    fun record(context: Context, score: Int, correct: Int, total: Int) {
+    fun record(context: Context, score: Int, correct: Int, total: Int, mode: String = "local") {
         val old = read(context)
+        val local = mode == "local"
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putInt("games", old.games + 1)
-            .putInt("points", old.points + score)
-            .putInt("correct", old.correct + correct)
-            .putInt("answered", old.answered + total)
+            .putInt("local_games", old.localGames + if (local) 1 else 0)
+            .putInt("local_points", old.localPoints + if (local) score else 0)
+            .putInt("local_correct", old.localCorrect + if (local) correct else 0)
+            .putInt("local_answered", old.localAnswered + if (local) total else 0)
+            .putInt("global_games", old.globalGames + if (local) 0 else 1)
+            .putInt("global_points", old.globalPoints + if (local) 0 else score)
+            .putInt("global_correct", old.globalCorrect + if (local) 0 else correct)
+            .putInt("global_answered", old.globalAnswered + if (local) 0 else total)
             .putInt("streak", old.streak + 1)
             .apply()
     }
     fun replace(context: Context, stats: PlayerStats) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putInt("games", stats.games)
-            .putInt("points", stats.points)
-            .putInt("correct", stats.correct)
-            .putInt("answered", stats.answered)
+            .putInt("local_games", stats.localGames)
+            .putInt("local_points", stats.localPoints)
+            .putInt("local_correct", stats.localCorrect)
+            .putInt("local_answered", stats.localAnswered)
+            .putInt("global_games", stats.globalGames)
+            .putInt("global_points", stats.globalPoints)
+            .putInt("global_correct", stats.globalCorrect)
+            .putInt("global_answered", stats.globalAnswered)
             .putInt("streak", stats.streak)
             .apply()
     }
@@ -277,6 +293,14 @@ private object ProfileCloudStore {
             "points" to stats.points,
             "correct" to stats.correct,
             "answered" to stats.answered,
+            "localGames" to stats.localGames,
+            "localPoints" to stats.localPoints,
+            "localCorrect" to stats.localCorrect,
+            "localAnswered" to stats.localAnswered,
+            "globalGames" to stats.globalGames,
+            "globalPoints" to stats.globalPoints,
+            "globalCorrect" to stats.globalCorrect,
+            "globalAnswered" to stats.globalAnswered,
             "streak" to stats.streak,
             "publicProfile" to privacy.publicProfile,
             "showAge" to privacy.showAge,
@@ -284,7 +308,7 @@ private object ProfileCloudStore {
             "showBio" to privacy.showBio
         )
         db.collection("profiles").document(user.uid).set(profile, SetOptions.merge())
-        db.collection("leaderboards").document(user.uid).set(mapOf("name" to ProfileStore.name(context), "points" to stats.points, "publicProfile" to privacy.publicProfile, "avatar" to publicAvatar), SetOptions.merge())
+        db.collection("leaderboards").document(user.uid).set(mapOf("name" to ProfileStore.name(context), "points" to stats.points, "localPoints" to stats.localPoints, "globalPoints" to stats.globalPoints, "publicProfile" to privacy.publicProfile, "avatar" to publicAvatar), SetOptions.merge())
     }
 
     fun load(context: Context, user: FirebaseUser, onComplete: (String?) -> Unit) {
@@ -296,7 +320,8 @@ private object ProfileCloudStore {
             ProfileStore.saveProfile(context, snapshot.getString("name") ?: ProfileStore.name(context), snapshot.getString("age") ?: "", snapshot.getString("location") ?: "", snapshot.getString("bio") ?: "")
             val avatar = snapshot.getString("avatar") ?: ProfileStore.avatar(context)
             ProfileStore.saveAvatar(context, avatar)
-            StatsStore.replace(context, PlayerStats(snapshot.getLong("games")?.toInt() ?: 0, snapshot.getLong("points")?.toInt() ?: 0, snapshot.getLong("correct")?.toInt() ?: 0, snapshot.getLong("answered")?.toInt() ?: 0, snapshot.getLong("streak")?.toInt() ?: 0))
+            val localPoints = snapshot.getLong("localPoints")?.toInt() ?: snapshot.getLong("points")?.toInt() ?: 0
+            StatsStore.replace(context, PlayerStats(snapshot.getLong("localGames")?.toInt() ?: snapshot.getLong("games")?.toInt() ?: 0, localPoints, snapshot.getLong("localCorrect")?.toInt() ?: snapshot.getLong("correct")?.toInt() ?: 0, snapshot.getLong("localAnswered")?.toInt() ?: snapshot.getLong("answered")?.toInt() ?: 0, snapshot.getLong("globalGames")?.toInt() ?: 0, snapshot.getLong("globalPoints")?.toInt() ?: 0, snapshot.getLong("globalCorrect")?.toInt() ?: 0, snapshot.getLong("globalAnswered")?.toInt() ?: 0, snapshot.getLong("streak")?.toInt() ?: 0))
             PrivacyStore.setPublicProfile(context, snapshot.getBoolean("publicProfile") ?: true)
             PrivacyStore.setShowAge(context, snapshot.getBoolean("showAge") ?: false)
             PrivacyStore.setShowLocation(context, snapshot.getBoolean("showLocation") ?: false)
@@ -308,7 +333,11 @@ private object ProfileCloudStore {
     fun loadRankings(onComplete: (List<CloudRanking>) -> Unit) {
         db.collection("leaderboards").whereEqualTo("publicProfile", true).get()
             .addOnSuccessListener { snapshot ->
-                onComplete(snapshot.documents.map { doc -> CloudRanking(doc.id, doc.getString("name") ?: "Player", doc.getLong("points")?.toInt() ?: 0, doc.getString("avatar") ?: "avatar_neon_runner") }.sortedByDescending { it.points }.take(10))
+                onComplete(snapshot.documents.map { doc ->
+                    val local = doc.getLong("localPoints")?.toInt() ?: doc.getLong("points")?.toInt() ?: 0
+                    val global = doc.getLong("globalPoints")?.toInt() ?: 0
+                    CloudRanking(doc.id, doc.getString("name") ?: "Player", local, global, local + global, doc.getString("avatar") ?: "avatar_neon_runner")
+                }.sortedByDescending { it.totalPoints }.take(10))
             }
             .addOnFailureListener { onComplete(emptyList()) }
     }
@@ -464,7 +493,7 @@ fun HighNRGTriviaApp() {
             LaunchScreen()
         } else when (screen) {
             "game" -> GameScreen(pack = selectedPack, onBack = { screen = "home" }, onFinish = { score, correct, total -> resultScore = score; resultCorrect = correct; resultTotal = total; screen = "results" })
-            "results" -> ResultsScreen(score = resultScore, correct = resultCorrect, total = resultTotal, onHome = { screen = "home" })
+            "results" -> ResultsScreen(score = resultScore, correct = resultCorrect, total = resultTotal, mode = "local", onHome = { screen = "home" })
             "settings" -> SettingsScreen(onBack = { screen = "home" })
             "packs" -> PackStoreScreen(onBack = { screen = "home" })
             "avatar" -> AvatarScreen(onBack = { screen = "home" })
@@ -606,7 +635,7 @@ fun HomeScreen(onPlay: (String) -> Unit, onTab: (String) -> Unit, onSettings: ()
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(entry.name, color = Ink, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                                Text("${entry.points} pts", color = Muted, fontSize = 12.sp)
+                                Text("${entry.totalPoints} pts", color = Muted, fontSize = 12.sp)
                             }
                         }
                     }
@@ -639,12 +668,25 @@ fun RankingsScreen(onTab: (String) -> Unit) {
     val rankings by produceState<List<CloudRanking>>(initialValue = emptyList()) {
         ProfileCloudStore.loadRankings { value = it }
     }
+    var selected by remember { mutableStateOf("overall") }
+    val visibleRankings = when (selected) {
+        "local" -> rankings.sortedByDescending { it.localPoints }
+        "global" -> rankings.sortedByDescending { it.globalPoints }
+        else -> rankings.sortedByDescending { it.totalPoints }
+    }
     val currentUserId = FirebaseAuth.getInstance().currentUser?.uid
-    val position = rankings.indexOfFirst { it.uid == currentUserId }.takeIf { it >= 0 }?.plus(1)
+    val position = visibleRankings.indexOfFirst { it.uid == currentUserId }.takeIf { it >= 0 }?.plus(1)
+    val scoreFor = { entry: CloudRanking -> when (selected) { "local" -> entry.localPoints; "global" -> entry.globalPoints; else -> entry.totalPoints } }
     Column(Modifier.fillMaxSize().padding(horizontal = 22.dp)) {
-        Spacer(Modifier.height(32.dp)); Text("GLOBAL RANKINGS", color = Neon, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp)
-        Text("Top players\nthis week.", color = Ink, fontWeight = FontWeight.ExtraBold, fontSize = 36.sp, lineHeight = 40.sp)
-        Spacer(Modifier.height(18.dp)); Text("Live rankings from players with public profiles.", color = Muted)
+        Spacer(Modifier.height(32.dp)); Text("PLAYER RANKINGS", color = Neon, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp)
+        Text("Top players\nby game mode.", color = Ink, fontWeight = FontWeight.ExtraBold, fontSize = 36.sp, lineHeight = 40.sp)
+        Spacer(Modifier.height(18.dp)); Text("Local, Global Mix, and combined points from public profiles.", color = Muted)
+        Row(Modifier.fillMaxWidth().padding(top = 18.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("local" to "LOCAL", "global" to "GLOBAL MIX", "overall" to "OVERALL").forEach { (id, label) ->
+                val active = selected == id
+                Text(label, color = if (active) Black else Muted, fontWeight = FontWeight.Bold, fontSize = 11.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).background(if (active) Neon else Surface).clickable { selected = id }.padding(vertical = 12.dp))
+            }
+        }
         Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Purple), modifier = Modifier.fillMaxWidth().padding(top = 24.dp)) {
             Row(Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text("YOUR POSITION", color = Neon, fontWeight = FontWeight.Bold, fontSize = 11.sp); Text(position?.let { "#$it" } ?: "#—", color = Ink, fontWeight = FontWeight.Black, fontSize = 32.sp) }; Text(if (currentUserId == null) "SIGN IN TO RANK" else if (position == null) "KEEP PLAYING" else "TOP PLAYER", color = Neon, fontWeight = FontWeight.Bold, fontSize = 11.sp) }
         }
@@ -655,8 +697,8 @@ fun RankingsScreen(onTab: (String) -> Unit) {
                         if (rankings.isEmpty()) {
                             Text("No public scores yet.", color = Ink, fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 18.dp))
                             Text(if (currentUserId == null) "Create an account and finish a round to appear here." else "Finish a round to claim your first score.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(bottom = 12.dp))
-                        } else rankings.forEachIndexed { index, entry ->
-                            Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) { Text((index + 1).toString(), color = if (index == 0) Neon else Muted, fontWeight = FontWeight.Black, fontSize = 20.sp, modifier = Modifier.width(32.dp)); PlayerAvatar(entry.avatar, Modifier.size(34.dp).clip(CircleShape)); Spacer(Modifier.width(12.dp)); Text(entry.name, color = Ink, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f)); Text("${entry.points} pts", color = Muted, fontWeight = FontWeight.Bold, fontSize = 12.sp) }
+                        } else visibleRankings.forEachIndexed { index, entry ->
+                            Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) { Text((index + 1).toString(), color = if (index == 0) Neon else Muted, fontWeight = FontWeight.Black, fontSize = 20.sp, modifier = Modifier.width(32.dp)); PlayerAvatar(entry.avatar, Modifier.size(34.dp).clip(CircleShape)); Spacer(Modifier.width(12.dp)); Text(entry.name, color = Ink, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f)); Text("${scoreFor(entry)} pts", color = Muted, fontWeight = FontWeight.Bold, fontSize = 12.sp) }
                         }
                     }
                 }
@@ -901,15 +943,17 @@ fun RoomScreen(onBack: () -> Unit, onAccount: () -> Unit, onGlobalMix: () -> Uni
 
 @Composable
 private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: List<RoomPlayer>, session: RoomSession, global: Boolean, onLeave: () -> Unit) {
+    val context = LocalContext.current
     var typedAnswer by remember { mutableStateOf("") }
     var submitted by remember { mutableStateOf(false) }
+    var answerCorrect by remember { mutableStateOf<Boolean?>(null) }
     var score by remember { mutableIntStateOf(0) }
     var timeLeft by remember { mutableIntStateOf(30) }
     var answerCount by remember { mutableIntStateOf(0) }
     var advancing by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf("") }
     val isHost = session.hostUid == user.uid
-    LaunchedEffect(session.questionIndex) { typedAnswer = ""; submitted = false; errorMessage = "" }
+    LaunchedEffect(session.questionIndex) { typedAnswer = ""; submitted = false; answerCorrect = null; errorMessage = "" }
     LaunchedEffect(session.questionIndex, session.startedAt, session.status) {
         if (session.status == "playing") {
             while (true) {
@@ -930,6 +974,12 @@ private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: Li
         if ((everyoneAnswered || timeExpired) && isHost && !advancing) {
             advancing = true
             RoomStore.advance(code, session.questionIndex, session.questions.size) { errorMessage = it ?: ""; advancing = false }
+        }
+    }
+    LaunchedEffect(session.status) {
+        if (session.status == "results" && global) {
+            StatsStore.record(context, score, score / 100, session.questions.size, "global")
+            FirebaseAuth.getInstance().currentUser?.let { ProfileCloudStore.save(context, it) }
         }
     }
     if (global && session.status == "paused") {
@@ -959,7 +1009,15 @@ private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: Li
         Spacer(Modifier.height(18.dp)); LinearProgressIndicator(progress = { (session.questionIndex + 1f) / session.questions.size }, modifier = Modifier.fillMaxWidth().height(7.dp).clip(CircleShape), color = Neon, trackColor = DarkPurple)
         Spacer(Modifier.height(30.dp)); Text(question.category, color = Coral, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp); Spacer(Modifier.height(10.dp)); Text(question.text, color = Ink, fontWeight = FontWeight.ExtraBold, fontSize = 27.sp, lineHeight = 33.sp)
         Spacer(Modifier.height(22.dp)); OutlinedTextField(value = typedAnswer, onValueChange = { typedAnswer = it }, enabled = !submitted && timeLeft > 0, modifier = Modifier.fillMaxWidth(), label = { Text("Type your answer") }, singleLine = true, colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Neon, unfocusedBorderColor = Muted, focusedLabelColor = Neon, cursorColor = Neon, focusedTextColor = Ink, unfocusedTextColor = Ink))
-        Spacer(Modifier.height(12.dp)); NrgButton(text = if (submitted) "ANSWER SUBMITTED" else "SUBMIT ANSWER", enabled = !submitted && typedAnswer.isNotBlank() && timeLeft > 0, onClick = { val correct = typedAnswer.trim().equals(question.answer.trim(), ignoreCase = true); submitted = true; if (correct) score += 100; RoomStore.submitAnswer(code, user, session.questionIndex, typedAnswer.trim(), correct) { errorMessage = it ?: "" } }, modifier = Modifier.fillMaxWidth())
+        Spacer(Modifier.height(12.dp)); NrgButton(text = if (submitted) "ANSWER SUBMITTED" else "SUBMIT ANSWER", enabled = !submitted && typedAnswer.isNotBlank() && timeLeft > 0, onClick = { val correct = typedAnswer.trim().equals(question.answer.trim(), ignoreCase = true); answerCorrect = correct; submitted = true; if (correct) score += 100; RoomStore.submitAnswer(code, user, session.questionIndex, typedAnswer.trim(), correct) { errorMessage = it ?: "" } }, modifier = Modifier.fillMaxWidth())
+        if (submitted) {
+            Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = if (answerCorrect == true) Color(0xFF163D18) else Purple), modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) {
+                Column(Modifier.padding(16.dp)) {
+                    Text(if (answerCorrect == true) "CORRECT! +100 POINTS" else "NOT QUITE", color = if (answerCorrect == true) Neon else Coral, fontWeight = FontWeight.Black, fontSize = 15.sp)
+                    if (answerCorrect != true) Text("Correct answer: ${question.answer}", color = Ink, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp))
+                }
+            }
+        }
         Spacer(Modifier.height(14.dp)); LinearProgressIndicator(progress = { timeLeft / 30f }, modifier = Modifier.fillMaxWidth().height(8.dp).clip(CircleShape), color = if (timeLeft <= 5) Coral else Neon, trackColor = DarkPurple); Text("$timeLeft seconds remaining", color = if (timeLeft <= 5) Coral else Muted, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 8.dp))
         if (errorMessage.isNotBlank()) Text(errorMessage, color = Coral, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
         Spacer(Modifier.height(22.dp)); if (global) Text(if (answerCount >= players.size && players.isNotEmpty()) "Everyone answered — moving on…" else "The next question starts when everyone answers or time runs out.", color = Muted, fontSize = 12.sp) else if (isHost) NrgButton(text = if (session.questionIndex == session.questions.lastIndex) "FINISH MATCH" else "NEXT QUESTION", onClick = { RoomStore.advance(code, session.questionIndex, session.questions.size) { errorMessage = it ?: "" } }, modifier = Modifier.fillMaxWidth()) else Text("Waiting for the host to advance the round…", color = Muted, fontSize = 12.sp)
@@ -1012,10 +1070,10 @@ fun PackStoreScreen(onBack: () -> Unit) {
 }
 
 @Composable
-fun ResultsScreen(score: Int, correct: Int, total: Int, onHome: () -> Unit) {
+fun ResultsScreen(score: Int, correct: Int, total: Int, mode: String, onHome: () -> Unit) {
     val context = LocalContext.current
     LaunchedEffect(score, correct, total) {
-        StatsStore.record(context, score, correct, total)
+        StatsStore.record(context, score, correct, total, mode)
         FirebaseAuth.getInstance().currentUser?.let { ProfileCloudStore.save(context, it) }
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 22.dp), horizontalAlignment = Alignment.CenterHorizontally) {
