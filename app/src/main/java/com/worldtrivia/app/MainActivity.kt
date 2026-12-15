@@ -112,6 +112,7 @@ private data class PlayerStats(val localGames: Int, val localPoints: Int, val lo
 private data class AppSettings(val sound: Boolean, val haptics: Boolean)
 private data class ProfilePrivacy(val publicProfile: Boolean, val showAge: Boolean, val showLocation: Boolean, val showBio: Boolean)
 private data class CloudRanking(val uid: String, val name: String, val localPoints: Int, val globalPoints: Int, val totalPoints: Int, val avatar: String)
+private data class MatchRecord(val mode: String, val score: Int, val correct: Int, val total: Int, val createdAt: Long)
 private data class RoomPlayer(val uid: String, val name: String, val avatar: String)
 private data class PublicRoom(val code: String, val playerCount: Int)
 private data class MultiplayerQuestion(val category: String, val text: String, val answer: String, val source: String)
@@ -309,6 +310,16 @@ private object ProfileCloudStore {
         )
         db.collection("profiles").document(user.uid).set(profile, SetOptions.merge())
         db.collection("leaderboards").document(user.uid).set(mapOf("name" to ProfileStore.name(context), "points" to stats.points, "localPoints" to stats.localPoints, "globalPoints" to stats.globalPoints, "publicProfile" to privacy.publicProfile, "avatar" to publicAvatar), SetOptions.merge())
+    }
+
+    fun recordMatch(user: FirebaseUser, mode: String, score: Int, correct: Int, total: Int) {
+        db.collection("profiles").document(user.uid).collection("matches").add(mapOf("mode" to mode, "score" to score, "correct" to correct, "total" to total, "createdAt" to com.google.firebase.firestore.FieldValue.serverTimestamp()))
+    }
+
+    fun loadMatches(user: FirebaseUser, onComplete: (List<MatchRecord>) -> Unit) {
+        db.collection("profiles").document(user.uid).collection("matches").orderBy("createdAt", com.google.firebase.firestore.Query.Direction.DESCENDING).limit(10).get()
+            .addOnSuccessListener { snapshot -> onComplete(snapshot.documents.map { doc -> MatchRecord(doc.getString("mode") ?: "local", doc.getLong("score")?.toInt() ?: 0, doc.getLong("correct")?.toInt() ?: 0, doc.getLong("total")?.toInt() ?: 5, doc.getTimestamp("createdAt")?.toDate()?.time ?: 0L) }) }
+            .addOnFailureListener { onComplete(emptyList()) }
     }
 
     fun load(context: Context, user: FirebaseUser, onComplete: (String?) -> Unit) {
@@ -735,6 +746,9 @@ fun ProfileScreen(onTab: (String) -> Unit, onSettings: () -> Unit, onAvatar: () 
     var bio by remember { mutableStateOf(ProfileStore.bio(context)) }
     var avatarId by remember { mutableStateOf(ProfileStore.avatar(context)) }
     val accountUser = remember { FirebaseAuth.getInstance().currentUser }
+    val matchHistory by produceState<List<MatchRecord>>(initialValue = emptyList(), key1 = accountUser?.uid) {
+        accountUser?.let { user -> ProfileCloudStore.loadMatches(user) { value = it } }
+    }
     LaunchedEffect(accountUser?.uid) {
         accountUser?.let { user ->
             ProfileCloudStore.load(context, user) { loadedAvatar ->
@@ -763,6 +777,21 @@ fun ProfileScreen(onTab: (String) -> Unit, onSettings: () -> Unit, onAvatar: () 
                 NrgButton(text = if (FirebaseAuth.getInstance().currentUser == null) "CREATE PLAYER ACCOUNT" else "MANAGE PLAYER ACCOUNT", onClick = onAccount, modifier = Modifier.fillMaxWidth().padding(top = 10.dp))
                 Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Purple), modifier = Modifier.fillMaxWidth().padding(top = 24.dp)) { Column(Modifier.padding(20.dp)) { Text("CURRENT STREAK", color = Neon, fontWeight = FontWeight.Bold, fontSize = 11.sp); Text("${stats.streak} games", color = Ink, fontWeight = FontWeight.Black, fontSize = 32.sp); Text("Keep playing to build your streak.", color = Muted); LinearProgressIndicator(progress = { (stats.streak.coerceAtMost(10) / 10f) }, modifier = Modifier.fillMaxWidth().padding(top = 14.dp).height(8.dp).clip(CircleShape), color = Neon, trackColor = DarkPurple) } }
                 Row(Modifier.fillMaxWidth().padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) { listOf(stats.points.toString() to "Total points", (if (stats.answered == 0) 0 else stats.correct * 100 / stats.answered).toString() + "%" to "Accuracy").forEach { (value, label) -> Card(Modifier.weight(1f), shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Surface)) { Column(Modifier.padding(16.dp)) { Text(value, color = Neon, fontWeight = FontWeight.Black, fontSize = 22.sp); Text(label, color = Muted, fontSize = 11.sp) } } } }
+                if (accountUser != null) {
+                    Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth().padding(top = 14.dp)) {
+                        Column(Modifier.padding(horizontal = 18.dp, vertical = 12.dp)) {
+                            Text("RECENT MATCHES", color = Neon, fontWeight = FontWeight.Black, fontSize = 14.sp, letterSpacing = 1.2.sp)
+                            if (matchHistory.isEmpty()) Text("Finish a match to build your history.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp, bottom = 6.dp))
+                            else matchHistory.take(5).forEach { match ->
+                                Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(match.mode.uppercase(), color = Ink, fontWeight = FontWeight.Bold, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                                    Text("${match.score} pts", color = Neon, fontWeight = FontWeight.Black, fontSize = 13.sp)
+                                    Spacer(Modifier.width(12.dp)); Text("${match.correct}/${match.total}", color = Muted, fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
         BottomNav(selected = "profile", onTab = onTab); Spacer(Modifier.height(18.dp))
@@ -978,7 +1007,7 @@ private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: Li
             // Private rooms are online matches too, so their points count toward
             // the player's online/overall score just like Global Mix.
             StatsStore.record(context, score, score / 100, session.questions.size, "global")
-            FirebaseAuth.getInstance().currentUser?.let { ProfileCloudStore.save(context, it) }
+            FirebaseAuth.getInstance().currentUser?.let { ProfileCloudStore.save(context, it); ProfileCloudStore.recordMatch(it, if (global) "global" else "private", score, score / 100, session.questions.size) }
         }
     }
     if (global && session.status == "paused") {
@@ -1073,7 +1102,7 @@ fun ResultsScreen(score: Int, correct: Int, total: Int, mode: String, onHome: ()
     val context = LocalContext.current
     LaunchedEffect(score, correct, total) {
         StatsStore.record(context, score, correct, total, mode)
-        FirebaseAuth.getInstance().currentUser?.let { ProfileCloudStore.save(context, it) }
+        FirebaseAuth.getInstance().currentUser?.let { ProfileCloudStore.save(context, it); ProfileCloudStore.recordMatch(it, mode, score, correct, total) }
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 22.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Spacer(Modifier.height(62.dp)); Text("ROUND COMPLETE", color = Neon, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp)
