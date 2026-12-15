@@ -86,6 +86,7 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
+import com.google.firebase.functions.FirebaseFunctions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -419,10 +420,14 @@ private object RoomStore {
             .addOnSuccessListener { onComplete(null) }.addOnFailureListener { onComplete(it.localizedMessage ?: "Could not advance the match.") }
     }
 
-    fun submitAnswer(code: String, user: FirebaseUser, questionIndex: Int, answer: String, correct: Boolean, onComplete: (String?) -> Unit) {
-        db.collection("rooms").document(code).collection("answers").document("${user.uid}_$questionIndex")
-            .set(mapOf("uid" to user.uid, "questionIndex" to questionIndex, "answer" to answer, "correct" to correct, "points" to if (correct) 100 else 0))
-            .addOnSuccessListener { onComplete(null) }.addOnFailureListener { onComplete(it.localizedMessage ?: "Could not submit answer.") }
+    fun submitAnswer(code: String, user: FirebaseUser, questionIndex: Int, answer: String, onComplete: (Boolean, Int, String, String?) -> Unit) {
+        FirebaseFunctions.getInstance().getHttpsCallable("submitAnswer")
+            .call(mapOf("roomId" to code, "questionIndex" to questionIndex, "answer" to answer))
+            .addOnSuccessListener { result ->
+                val data = result.data as? Map<*, *>
+                onComplete(data?.get("correct") == true, (data?.get("points") as? Number)?.toInt() ?: 0, data?.get("correctAnswer")?.toString() ?: "", null)
+            }
+            .addOnFailureListener { onComplete(false, 0, "", it.localizedMessage ?: "Could not submit answer.") }
     }
 
     fun joinGlobal(user: FirebaseUser, name: String, avatar: String, questions: List<Question>, onComplete: (String?, String?) -> Unit) {
@@ -973,13 +978,14 @@ private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: Li
     var typedAnswer by remember { mutableStateOf("") }
     var submitted by remember { mutableStateOf(false) }
     var answerCorrect by remember { mutableStateOf<Boolean?>(null) }
+    var correctAnswer by remember { mutableStateOf("") }
     var score by remember { mutableIntStateOf(0) }
     var timeLeft by remember { mutableIntStateOf(30) }
     var answerCount by remember { mutableIntStateOf(0) }
     var advancing by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf("") }
     val isHost = session.hostUid == user.uid
-    LaunchedEffect(session.questionIndex) { typedAnswer = ""; submitted = false; answerCorrect = null; errorMessage = "" }
+    LaunchedEffect(session.questionIndex) { typedAnswer = ""; submitted = false; answerCorrect = null; correctAnswer = ""; errorMessage = "" }
     LaunchedEffect(session.questionIndex, session.startedAt, session.status) {
         if (session.status == "playing") {
             while (true) {
@@ -1037,12 +1043,12 @@ private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: Li
         Spacer(Modifier.height(18.dp)); LinearProgressIndicator(progress = { (session.questionIndex + 1f) / session.questions.size }, modifier = Modifier.fillMaxWidth().height(7.dp).clip(CircleShape), color = Neon, trackColor = DarkPurple)
         Spacer(Modifier.height(30.dp)); Text(question.category, color = Coral, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp); Spacer(Modifier.height(10.dp)); Text(question.text, color = Ink, fontWeight = FontWeight.ExtraBold, fontSize = 27.sp, lineHeight = 33.sp)
         Spacer(Modifier.height(22.dp)); OutlinedTextField(value = typedAnswer, onValueChange = { typedAnswer = it }, enabled = !submitted && timeLeft > 0, modifier = Modifier.fillMaxWidth(), label = { Text("Type your answer") }, singleLine = true, colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Neon, unfocusedBorderColor = Muted, focusedLabelColor = Neon, cursorColor = Neon, focusedTextColor = Ink, unfocusedTextColor = Ink))
-        Spacer(Modifier.height(12.dp)); NrgButton(text = if (submitted) "ANSWER SUBMITTED" else "SUBMIT ANSWER", enabled = !submitted && typedAnswer.isNotBlank() && timeLeft > 0, onClick = { val correct = typedAnswer.trim().equals(question.answer.trim(), ignoreCase = true); answerCorrect = correct; submitted = true; if (correct) score += 100; RoomStore.submitAnswer(code, user, session.questionIndex, typedAnswer.trim(), correct) { errorMessage = it ?: "" } }, modifier = Modifier.fillMaxWidth())
+        Spacer(Modifier.height(12.dp)); NrgButton(text = if (submitted) "ANSWER SUBMITTED" else "SUBMIT ANSWER", enabled = !submitted && typedAnswer.isNotBlank() && timeLeft > 0, onClick = { submitted = true; RoomStore.submitAnswer(code, user, session.questionIndex, typedAnswer.trim()) { correct, points, serverAnswer, error -> if (error != null) { submitted = false; errorMessage = error } else { answerCorrect = correct; correctAnswer = serverAnswer; score += points } } }, modifier = Modifier.fillMaxWidth())
         if (submitted) {
             Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = if (answerCorrect == true) Color(0xFF163D18) else Purple), modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) {
                 Column(Modifier.padding(16.dp)) {
                     Text(if (answerCorrect == true) "CORRECT! +100 POINTS" else "NOT QUITE", color = if (answerCorrect == true) Neon else Coral, fontWeight = FontWeight.Black, fontSize = 15.sp)
-                    if (answerCorrect != true) Text("Correct answer: ${question.answer}", color = Ink, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp))
+                    if (answerCorrect != true && correctAnswer.isNotBlank()) Text("Correct answer: $correctAnswer", color = Ink, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp))
                 }
             }
         }

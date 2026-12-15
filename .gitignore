@@ -8,4 +8,5 @@ app/google-services.json
 captures/
 *.apk
 *.aab
+functions/node_modules/
 

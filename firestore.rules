@@ -30,11 +30,8 @@ service cloud.firestore {
 
       match /answers/{answerId} {
         allow read: if request.auth != null;
-        allow create: if request.auth != null
-                      && request.resource.data.uid == request.auth.uid;
-        allow update: if request.auth != null
-                      && resource.data.uid == request.auth.uid
-                      && request.resource.data.uid == request.auth.uid;
+        // Answer writes are performed by the secure submitAnswer function.
+        allow create, update, delete: if false;
       }
     }
   }
