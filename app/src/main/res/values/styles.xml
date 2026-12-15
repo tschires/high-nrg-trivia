@@ -1,0 +1,11 @@
+<resources>
+    <style name="Theme.HighNRGTrivia" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:statusBarColor">#08070B</item>
+        <item name="android:navigationBarColor">#08070B</item>
+        <item name="android:colorAccent">#39FF14</item>
+        <item name="android:windowSplashScreenBackground">#08070B</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/transparent_splash</item>
+    </style>
+</resources>

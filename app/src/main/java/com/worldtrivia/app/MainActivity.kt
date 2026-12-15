@@ -1,0 +1,651 @@
+package com.worldtrivia.app
+
+import android.content.Context
+import android.graphics.BitmapFactory
+import android.media.MediaPlayer
+import android.net.Uri
+import android.os.Bundle
+import android.view.HapticFeedbackConstants
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.EmojiEvents
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.painterResource
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+
+private val Ink = Color(0xFFF5F1FA)
+private val Black = Color(0xFF08070B)
+private val Purple = Color(0xFF2B0B3F)
+private val DarkPurple = Color(0xFF160C21)
+private val Neon = Color(0xFF39FF14)
+private val Canvas = Black
+private val Surface = Color(0xFF14111A)
+private val Muted = Color(0xFFAAA2B4)
+private val Coral = Neon
+
+data class Question(val category: String, val text: String, val answers: List<String>, val correct: Int, val source: String)
+private data class RawQuestion(val category: String, val text: String, val answer: String, val source: String)
+private data class PlayerStats(val games: Int, val points: Int, val correct: Int, val answered: Int, val streak: Int)
+private data class AppSettings(val sound: Boolean, val haptics: Boolean)
+
+private object Feedback {
+    private fun play(context: Context, resource: Int, volume: Float) {
+        if (!SettingsStore.read(context).sound) return
+        MediaPlayer.create(context, resource)?.apply {
+            setVolume(volume, volume)
+            setOnCompletionListener { it.release() }
+            start()
+        }
+    }
+    fun tap(context: Context) = play(context, R.raw.tap, .65f)
+    fun correct(context: Context) = play(context, R.raw.correct, 1f)
+    fun incorrect(context: Context) = play(context, R.raw.incorrect, .85f)
+}
+
+private object QuestionBank {
+    fun load(context: Context, pack: String): List<Question> {
+        val json = context.assets.open("packs/$pack.json").bufferedReader().use { it.readText() }
+        val source = JSONArray(json)
+        val raw = buildList {
+            for (index in 0 until source.length()) {
+                val item = source.getJSONObject(index)
+                val text = item.optString("question").trim()
+                val answer = item.optString("answer").trim()
+                if (text.isNotEmpty() && answer.isNotEmpty()) {
+                    add(RawQuestion(item.optString("category", "General"), text, answer, item.optString("source", "High NRG Trivia pack")))
+                }
+            }
+        }
+        val answerPool = raw.map { it.answer }.distinct()
+        val random = kotlin.random.Random(System.nanoTime())
+        return raw.shuffled().take(3).mapNotNull { item ->
+            val answer = item.answer
+            val distractors = buildList {
+                while (size < 3) {
+                    val candidate = answerPool[random.nextInt(answerPool.size)]
+                    if (candidate != answer && candidate !in this) add(candidate)
+                }
+            }
+            if (distractors.size < 3) return@mapNotNull null
+            val choices = (distractors + answer).shuffled()
+            Question(item.category, item.text, choices, choices.indexOf(answer), item.source)
+        }.shuffled()
+    }
+}
+
+private object StatsStore {
+    private const val PREFS = "high_nrg_stats"
+    fun read(context: Context): PlayerStats {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return PlayerStats(prefs.getInt("games", 0), prefs.getInt("points", 0), prefs.getInt("correct", 0), prefs.getInt("answered", 0), prefs.getInt("streak", 0))
+    }
+    fun record(context: Context, score: Int, correct: Int, total: Int) {
+        val old = read(context)
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putInt("games", old.games + 1)
+            .putInt("points", old.points + score)
+            .putInt("correct", old.correct + correct)
+            .putInt("answered", old.answered + total)
+            .putInt("streak", old.streak + 1)
+            .apply()
+    }
+}
+
+private object ProfileStore {
+    private const val PREFS = "high_nrg_profile"
+    fun name(context: Context): String = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("name", "Player 842") ?: "Player 842"
+    fun saveName(context: Context, name: String) { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("name", name.trim()).apply() }
+    fun avatar(context: Context): String = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("avatar", "avatar_neon_runner") ?: "avatar_neon_runner"
+    fun saveAvatar(context: Context, avatar: String) { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("avatar", avatar).apply() }
+}
+
+private fun avatarResource(id: String): Int = when (id) {
+    "avatar_neon_glasses" -> R.drawable.avatar_neon_glasses
+    "avatar_robot" -> R.drawable.avatar_robot
+    "avatar_fox" -> R.drawable.avatar_fox
+    "avatar_05" -> R.drawable.avatar_05
+    "avatar_06" -> R.drawable.avatar_06
+    "avatar_07" -> R.drawable.avatar_07
+    "avatar_08" -> R.drawable.avatar_08
+    "avatar_09" -> R.drawable.avatar_09
+    "avatar_10" -> R.drawable.avatar_10
+    "avatar_11" -> R.drawable.avatar_11
+    "avatar_12" -> R.drawable.avatar_12
+    "avatar_13" -> R.drawable.avatar_13
+    "avatar_14" -> R.drawable.avatar_14
+    "avatar_15" -> R.drawable.avatar_15
+    "avatar_16" -> R.drawable.avatar_16
+    "avatar_17" -> R.drawable.avatar_17
+    "avatar_18" -> R.drawable.avatar_18
+    "avatar_19" -> R.drawable.avatar_19
+    "avatar_20" -> R.drawable.avatar_20
+    "avatar_21" -> R.drawable.avatar_21
+    "avatar_22" -> R.drawable.avatar_22
+    "avatar_23" -> R.drawable.avatar_23
+    "avatar_24" -> R.drawable.avatar_24
+    "avatar_25" -> R.drawable.avatar_25
+    "avatar_26" -> R.drawable.avatar_26
+    "avatar_27" -> R.drawable.avatar_27
+    else -> R.drawable.avatar_neon_runner
+}
+
+private object SettingsStore {
+    private const val PREFS = "high_nrg_settings"
+    fun read(context: Context): AppSettings {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return AppSettings(prefs.getBoolean("sound", true), prefs.getBoolean("haptics", true))
+    }
+    fun setSound(context: Context, enabled: Boolean) { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("sound", enabled).apply() }
+    fun setHaptics(context: Context, enabled: Boolean) { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("haptics", enabled).apply() }
+}
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent { HighNRGTriviaApp() }
+    }
+}
+
+@Composable
+fun HighNRGTriviaApp() {
+    var appReady by remember { mutableStateOf(false) }
+    var screen by remember { mutableStateOf("home") }
+    var tab by remember { mutableStateOf("home") }
+    var selectedPack by remember { mutableStateOf("general") }
+    var resultScore by remember { mutableIntStateOf(0) }
+    var resultCorrect by remember { mutableIntStateOf(0) }
+    var resultTotal by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) {
+        delay(4000)
+        appReady = true
+    }
+    Surface(modifier = Modifier.fillMaxSize(), color = Canvas) {
+        if (!appReady) {
+            LaunchScreen()
+        } else when (screen) {
+            "game" -> GameScreen(pack = selectedPack, onBack = { screen = "home" }, onFinish = { score, correct, total -> resultScore = score; resultCorrect = correct; resultTotal = total; screen = "results" })
+            "results" -> ResultsScreen(score = resultScore, correct = resultCorrect, total = resultTotal, onHome = { screen = "home" })
+            "settings" -> SettingsScreen(onBack = { screen = "home" })
+            "packs" -> PackStoreScreen(onBack = { screen = "home" })
+            "avatar" -> AvatarScreen(onBack = { screen = "home" })
+            else -> when (tab) {
+                "rankings" -> RankingsScreen(onTab = { tab = it })
+                "profile" -> ProfileScreen(onTab = { tab = it }, onSettings = { screen = "settings" }, onAvatar = { screen = "avatar" })
+                else -> HomeScreen(onPlay = { selectedPack = it; screen = "game" }, onTab = { tab = it }, onSettings = { screen = "settings" }, onPackStore = { screen = "packs" })
+            }
+        }
+    }
+}
+
+@Composable
+private fun LaunchScreen() {
+    var progress by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(Unit) {
+        repeat(40) {
+            delay(100)
+            progress = (it + 1) / 40f
+        }
+    }
+    Column(Modifier.fillMaxSize().padding(30.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+        Image(painter = painterResource(com.worldtrivia.app.R.drawable.high_nrg_icon), contentDescription = "High NRG Trivia", modifier = Modifier.size(210.dp))
+        Spacer(Modifier.height(28.dp)); Text("HIGH NRG TRIVIA", color = Neon, fontWeight = FontWeight.Black, letterSpacing = 2.2.sp, fontSize = 18.sp)
+        Spacer(Modifier.height(8.dp)); Text("GET READY TO PLAY", color = Muted, fontWeight = FontWeight.Bold, letterSpacing = 1.4.sp, fontSize = 11.sp)
+        Spacer(Modifier.height(30.dp)); LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().height(8.dp).clip(CircleShape), color = Neon, trackColor = DarkPurple)
+    }
+}
+
+@Composable
+private fun NrgButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
+) {
+    val shape = RoundedCornerShape(18.dp)
+    val view = LocalView.current
+    val context = LocalContext.current
+    Box(
+        modifier
+            .height(56.dp)
+            .shadow(if (enabled) 9.dp else 2.dp, shape)
+            .clip(shape)
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        if (enabled) Color(0xFF4A2A5C) else Color(0xFF211A26),
+                        Color(0xFF0C090F)
+                    )
+                )
+            )
+            .border(1.dp, if (enabled) Color(0xFFC04DFF) else Color(0xFF514957), shape)
+            .clickable(enabled = enabled) {
+                if (SettingsStore.read(context).haptics) view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                Feedback.tap(context)
+                onClick()
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Text(text, color = if (enabled) Neon else Muted, fontWeight = FontWeight.Black, letterSpacing = .8.sp, fontSize = 13.sp)
+    }
+}
+
+@Composable
+fun HomeScreen(onPlay: (String) -> Unit, onTab: (String) -> Unit, onSettings: () -> Unit, onPackStore: () -> Unit) {
+    var selectedPack by remember { mutableStateOf("general") }
+    Box(Modifier.fillMaxSize()) {
+    LazyColumn(modifier = Modifier.fillMaxSize().padding(horizontal = 22.dp).padding(bottom = 105.dp)) {
+        item {
+            Spacer(Modifier.height(32.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(44.dp).clip(RoundedCornerShape(14.dp)).background(Neon), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Default.Public, contentDescription = null, tint = Black, modifier = Modifier.size(26.dp))
+                }
+                Spacer(Modifier.width(12.dp))
+                Text("HIGH NRG TRIVIA", fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, color = Ink, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                Icon(Icons.Default.Settings, contentDescription = "Settings", tint = Muted, modifier = Modifier.size(22.dp).clickable { onSettings() })
+            }
+            Spacer(Modifier.height(34.dp))
+            Text("Think fast.\nPlay worldwide.", fontWeight = FontWeight.ExtraBold, fontSize = 38.sp, lineHeight = 42.sp, color = Ink)
+            Spacer(Modifier.height(12.dp))
+            Text("A live trivia arena for curious people everywhere.", color = Muted, fontSize = 16.sp)
+            Spacer(Modifier.height(26.dp))
+            NrgButton(text = "PLAY A QUICK MATCH  →", onClick = { onPlay(selectedPack) }, modifier = Modifier.fillMaxWidth())
+            Spacer(Modifier.height(28.dp))
+            Text("HAPPENING NOW", fontWeight = FontWeight.Bold, color = Muted, fontSize = 12.sp, letterSpacing = 1.4.sp)
+            Spacer(Modifier.height(10.dp))
+            Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Purple), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(20.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Groups, contentDescription = null, tint = Neon)
+                        Spacer(Modifier.width(8.dp)); Text("GLOBAL MIX", color = Neon, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Spacer(Modifier.weight(1f)); Text("LIVE", color = Neon, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+                    Spacer(Modifier.height(12.dp)); Text("The whole world is playing", color = Ink, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                    Spacer(Modifier.height(5.dp)); Text("1,284 players · starts in 00:42", color = Muted)
+                }
+            }
+            Spacer(Modifier.height(28.dp)); Text("CHOOSE YOUR PACK", fontWeight = FontWeight.Bold, color = Muted, fontSize = 12.sp, letterSpacing = 1.4.sp)
+            Spacer(Modifier.height(10.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("general" to "General", "movies" to "Movies", "music" to "Music").forEach { (id, label) ->
+                    val active = selectedPack == id
+                    Text(label, color = if (active) Black else Muted, fontWeight = FontWeight.Bold, fontSize = 12.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).background(if (active) Neon else Surface).clickable { selectedPack = id }.padding(vertical = 13.dp))
+                }
+            }
+            Spacer(Modifier.height(12.dp)); NrgButton(text = "OPEN PACK STORE", onClick = onPackStore, modifier = Modifier.fillMaxWidth())
+            Spacer(Modifier.height(28.dp)); Text("TOP PLAYERS", fontWeight = FontWeight.Bold, color = Muted, fontSize = 12.sp, letterSpacing = 1.4.sp)
+            Spacer(Modifier.height(10.dp))
+            Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(vertical = 8.dp)) {
+                    listOf(
+                        Triple("🥇", "Maya R.", "🇨🇦  12,840 pts"),
+                        Triple("🥈", "Leo T.", "🇧🇷  12,210 pts"),
+                        Triple("🥉", "Aisha K.", "🇬🇧  11,965 pts")
+                    ).forEach { (rank, name, scoreText) ->
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(rank, fontSize = 22.sp)
+                            Spacer(Modifier.width(14.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(name, color = Ink, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                Text(scoreText, color = Muted, fontSize = 12.sp)
+                            }
+                            Text("+${listOf(340, 280, 210)[listOf("Maya R.", "Leo T.", "Aisha K.").indexOf(name)]} today", color = Color(0xFF258151), fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                        }
+                    }
+                }
+            }
+        }
+        item {
+            Spacer(Modifier.height(24.dp)); Text("No account needed to try it. Sign in later to keep your streak.", color = Muted, fontSize = 12.sp)
+            Spacer(Modifier.height(20.dp))
+        }
+    }
+    Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 22.dp).padding(bottom = 10.dp)) { BottomNav(selected = "home", onTab = onTab) }
+    }
+}
+
+@Composable
+private fun BottomNav(selected: String, onTab: (String) -> Unit) {
+    Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
+        Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+            listOf("home" to "⌂  Home", "rankings" to "♛  Rankings", "profile" to "◉  Profile").forEach { (id, label) ->
+                val active = id == selected
+                Text(label, color = if (active) Black else Muted, fontWeight = FontWeight.Bold, fontSize = 12.sp, modifier = Modifier.clip(RoundedCornerShape(15.dp)).background(if (active) Neon else Color.Transparent).clickable { onTab(id) }.padding(horizontal = 14.dp, vertical = 12.dp))
+            }
+        }
+    }
+}
+
+@Composable
+fun RankingsScreen(onTab: (String) -> Unit) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 22.dp)) {
+        Spacer(Modifier.height(32.dp)); Text("GLOBAL RANKINGS", color = Neon, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp)
+        Text("Top players\nthis week.", color = Ink, fontWeight = FontWeight.ExtraBold, fontSize = 36.sp, lineHeight = 40.sp)
+        Spacer(Modifier.height(18.dp)); Text("See who is climbing the world leaderboard.", color = Muted)
+        Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Purple), modifier = Modifier.fillMaxWidth().padding(top = 24.dp)) {
+            Row(Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text("YOUR POSITION", color = Neon, fontWeight = FontWeight.Bold, fontSize = 11.sp); Text("#842", color = Ink, fontWeight = FontWeight.Black, fontSize = 32.sp) }; Text("↑ 38 spots", color = Neon, fontWeight = FontWeight.Bold) }
+        }
+        Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth().padding(top = 14.dp)) {
+            Column(Modifier.padding(horizontal = 18.dp, vertical = 8.dp)) {
+                listOf(Triple("1", "Maya R.", "12,840"), Triple("2", "Leo T.", "12,210"), Triple("3", "Aisha K.", "11,965"), Triple("4", "Jon B.", "11,720")).forEach { entry ->
+                    val (rank, name, points) = entry
+                    Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) { Text(rank, color = if (rank == "1") Neon else Muted, fontWeight = FontWeight.Black, fontSize = 20.sp, modifier = Modifier.width(32.dp)); Box(Modifier.size(34.dp).clip(CircleShape).background(DarkPurple), contentAlignment = Alignment.Center) { Text(name.take(1), color = Neon, fontWeight = FontWeight.Black) }; Spacer(Modifier.width(12.dp)); Text(name, color = Ink, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f)); Text(points, color = Muted, fontWeight = FontWeight.Bold, fontSize = 12.sp) }
+                }
+            }
+        }
+        Spacer(Modifier.weight(1f)); BottomNav(selected = "rankings", onTab = onTab); Spacer(Modifier.height(18.dp))
+    }
+}
+
+@Composable
+private fun PlayerAvatar(id: String, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    if (id.startsWith("uri:")) {
+        val bitmap = remember(id) {
+            runCatching {
+                val uri = Uri.parse(id.removePrefix("uri:"))
+                context.contentResolver.openInputStream(uri).use { BitmapFactory.decodeStream(it) }
+            }.getOrNull()
+        }
+        if (bitmap != null) {
+            Image(bitmap = bitmap.asImageBitmap(), contentDescription = "Player avatar", contentScale = ContentScale.Crop, modifier = modifier)
+        } else {
+            Image(painter = painterResource(avatarResource("avatar_neon_runner")), contentDescription = "Player avatar", contentScale = ContentScale.Crop, modifier = modifier)
+        }
+    } else {
+        Image(painter = painterResource(avatarResource(id)), contentDescription = "Player avatar", contentScale = ContentScale.Crop, modifier = modifier)
+    }
+}
+
+@Composable
+fun ProfileScreen(onTab: (String) -> Unit, onSettings: () -> Unit, onAvatar: () -> Unit) {
+    val context = LocalContext.current
+    val stats = StatsStore.read(context)
+    var playerName by remember { mutableStateOf(ProfileStore.name(context)) }
+    val avatarId = ProfileStore.avatar(context)
+    Column(Modifier.fillMaxSize().padding(horizontal = 22.dp)) {
+        Spacer(Modifier.height(32.dp)); Row(verticalAlignment = Alignment.CenterVertically) { Text("YOUR PROFILE", color = Neon, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp, modifier = Modifier.weight(1f)); Icon(Icons.Default.Settings, contentDescription = "Settings", tint = Muted, modifier = Modifier.size(22.dp).clickable { onSettings() }) }
+        Spacer(Modifier.height(18.dp)); Row(verticalAlignment = Alignment.CenterVertically) { PlayerAvatar(avatarId, Modifier.size(68.dp).clip(CircleShape).border(2.dp, Neon, CircleShape).clickable { onAvatar() }); Spacer(Modifier.width(16.dp)); Column { Text(playerName, color = Ink, fontWeight = FontWeight.Black, fontSize = 24.sp); Text("Ready to go global", color = Muted); Text("Tap avatar to change", color = Neon, fontSize = 11.sp, fontWeight = FontWeight.Bold) } }
+        OutlinedTextField(value = playerName, onValueChange = { playerName = it }, label = { Text("Player name") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 18.dp), colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Neon, unfocusedBorderColor = Muted, focusedLabelColor = Neon, cursorColor = Neon, focusedTextColor = Ink, unfocusedTextColor = Ink))
+        NrgButton(text = "SAVE PROFILE", onClick = { ProfileStore.saveName(context, playerName) }, modifier = Modifier.fillMaxWidth().padding(top = 10.dp))
+        Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Purple), modifier = Modifier.fillMaxWidth().padding(top = 24.dp)) { Column(Modifier.padding(20.dp)) { Text("CURRENT STREAK", color = Neon, fontWeight = FontWeight.Bold, fontSize = 11.sp); Text("${stats.streak} games", color = Ink, fontWeight = FontWeight.Black, fontSize = 32.sp); Text("Keep playing to build your streak.", color = Muted); LinearProgressIndicator(progress = { (stats.streak.coerceAtMost(10) / 10f) }, modifier = Modifier.fillMaxWidth().padding(top = 14.dp).height(8.dp).clip(CircleShape), color = Neon, trackColor = DarkPurple) } }
+        Row(Modifier.fillMaxWidth().padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) { listOf(stats.points.toString() to "Total points", (if (stats.answered == 0) 0 else stats.correct * 100 / stats.answered).toString() + "%" to "Accuracy").forEach { (value, label) -> Card(Modifier.weight(1f), shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Surface)) { Column(Modifier.padding(16.dp)) { Text(value, color = Neon, fontWeight = FontWeight.Black, fontSize = 22.sp); Text(label, color = Muted, fontSize = 11.sp) } } } }
+        Spacer(Modifier.weight(1f)); BottomNav(selected = "profile", onTab = onTab); Spacer(Modifier.height(18.dp))
+    }
+}
+
+@Composable
+fun AvatarScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    var selected by remember { mutableStateOf(ProfileStore.avatar(context)) }
+    val uploadLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            ProfileStore.saveAvatar(context, "uri:$uri")
+            onBack()
+        }
+    }
+    val avatars = listOf("avatar_neon_runner", "avatar_neon_glasses", "avatar_robot", "avatar_fox") + (5..27).map { "avatar_%02d".format(it) }
+    Column(Modifier.fillMaxSize().padding(horizontal = 22.dp)) {
+        Spacer(Modifier.height(32.dp)); Row(verticalAlignment = Alignment.CenterVertically) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Ink, modifier = Modifier.size(24.dp).clickable { onBack() }); Spacer(Modifier.width(14.dp)); Text("CHOOSE AVATAR", color = Neon, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp) }
+        Text("Show your energy.", color = Ink, fontWeight = FontWeight.Black, fontSize = 34.sp, modifier = Modifier.padding(top = 22.dp)); Text("Pick a High NRG avatar or upload your own image.", color = Muted, modifier = Modifier.padding(top = 8.dp))
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(14.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 24.dp, bottom = 18.dp), modifier = Modifier.weight(1f)) {
+            items(avatars.chunked(2)) { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.fillMaxWidth()) {
+                    row.forEach { id ->
+                        val active = selected == id
+                        Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = if (active) Purple else Surface), modifier = Modifier.weight(1f).clickable { selected = id; ProfileStore.saveAvatar(context, id) }) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(14.dp)) { PlayerAvatar(id, Modifier.size(112.dp).clip(CircleShape).border(if (active) 3.dp else 1.dp, if (active) Neon else DarkPurple, CircleShape)); Text(if (id == "avatar_neon_runner") "Neon Runner" else if (id == "avatar_neon_glasses") "Neon Vision" else if (id == "avatar_robot") "Trivia Bot" else if (id == "avatar_fox") "NRG Fox" else if (id == "avatar_25") "T. Rex" else if (id == "avatar_26") "Triceratops" else if (id == "avatar_27") "Raptor" else "NRG Avatar ${id.removePrefix("avatar_")}", color = if (active) Neon else Ink, fontWeight = FontWeight.Bold, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp)) }
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(20.dp)); NrgButton(text = "UPLOAD YOUR IMAGE", onClick = { uploadLauncher.launch(arrayOf("image/*")) }, modifier = Modifier.fillMaxWidth())
+        Spacer(Modifier.weight(1f)); Text("Your avatar is saved on this phone.", color = Muted, fontSize = 12.sp); Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+fun SettingsScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    var settings by remember { mutableStateOf(SettingsStore.read(context)) }
+    Column(Modifier.fillMaxSize().padding(horizontal = 22.dp)) {
+        Spacer(Modifier.height(32.dp)); Row(verticalAlignment = Alignment.CenterVertically) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Ink, modifier = Modifier.size(24.dp).clickable { onBack() }); Spacer(Modifier.width(14.dp)); Text("SETTINGS", color = Neon, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp) }
+        Text("Make it yours.", color = Ink, fontWeight = FontWeight.Black, fontSize = 34.sp, modifier = Modifier.padding(top = 22.dp))
+        Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth().padding(top = 22.dp)) {
+            Column(Modifier.padding(horizontal = 18.dp, vertical = 8.dp)) {
+                Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text("Sound effects", color = Ink, fontWeight = FontWeight.Bold); Text("Button taps and answer sounds", color = Muted, fontSize = 12.sp) }; Switch(checked = settings.sound, onCheckedChange = { SettingsStore.setSound(context, it); settings = settings.copy(sound = it) }, colors = SwitchDefaults.colors(checkedThumbColor = Black, checkedTrackColor = Neon, uncheckedThumbColor = Muted, uncheckedTrackColor = DarkPurple)) }
+                Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text("Haptic feedback", color = Ink, fontWeight = FontWeight.Bold); Text("Vibration for taps and answers", color = Muted, fontSize = 12.sp) }; Switch(checked = settings.haptics, onCheckedChange = { SettingsStore.setHaptics(context, it); settings = settings.copy(haptics = it) }, colors = SwitchDefaults.colors(checkedThumbColor = Black, checkedTrackColor = Neon, uncheckedThumbColor = Muted, uncheckedTrackColor = DarkPurple)) }
+            }
+        }
+        Spacer(Modifier.weight(1f)); Text("Settings are saved on this phone.", color = Muted, fontSize = 12.sp); Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+fun PackStoreScreen(onBack: () -> Unit) {
+    val packs = listOf("general" to ("General Knowledge" to "4,000 questions"), "movies" to ("Movies" to "10,000 questions"), "music" to ("Music" to "10,000 questions"), "history" to ("History" to "Coming soon"), "sports" to ("Sports" to "Coming soon"), "science" to ("Science" to "Coming soon"))
+    Column(Modifier.fillMaxSize().padding(horizontal = 22.dp)) {
+        Spacer(Modifier.height(32.dp)); Row(verticalAlignment = Alignment.CenterVertically) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Ink, modifier = Modifier.size(24.dp).clickable { onBack() }); Spacer(Modifier.width(14.dp)); Text("PACK STORE", color = Neon, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp) }
+        Text("Choose your energy.", color = Ink, fontWeight = FontWeight.Black, fontSize = 34.sp, lineHeight = 38.sp, modifier = Modifier.padding(top = 22.dp)); Text("Download new worlds of questions as they arrive.", color = Muted, modifier = Modifier.padding(top = 8.dp))
+        LazyColumn(contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp), modifier = Modifier.padding(top = 18.dp)) {
+            items(packs) { (id, info) ->
+                val available = info.second != "Coming soon"
+                Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = if (available) Surface else DarkPurple), modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                    Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text(info.first, color = Ink, fontWeight = FontWeight.Bold, fontSize = 17.sp); Text(info.second, color = Muted, fontSize = 12.sp) }; Text(if (available) "INSTALLED" else "COMING SOON", color = if (available) Neon else Muted, fontWeight = FontWeight.Black, fontSize = 11.sp) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ResultsScreen(score: Int, correct: Int, total: Int, onHome: () -> Unit) {
+    val context = LocalContext.current
+    LaunchedEffect(score, correct, total) { StatsStore.record(context, score, correct, total) }
+    Column(Modifier.fillMaxSize().padding(horizontal = 22.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Spacer(Modifier.height(62.dp)); Text("ROUND COMPLETE", color = Neon, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp)
+        Text("You brought the\nenergy.", color = Ink, fontWeight = FontWeight.Black, fontSize = 38.sp, lineHeight = 42.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        Spacer(Modifier.height(28.dp)); Box(Modifier.size(140.dp).clip(CircleShape).background(Neon), contentAlignment = Alignment.Center) { Text(score.toString(), color = Black, fontWeight = FontWeight.Black, fontSize = 42.sp) }
+        Text("POINTS", color = Muted, fontWeight = FontWeight.Bold, fontSize = 12.sp, letterSpacing = 1.5.sp)
+        Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth().padding(top = 26.dp)) { Row(Modifier.padding(20.dp), horizontalArrangement = Arrangement.SpaceEvenly) { Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) { Text("$correct / $total", color = Neon, fontWeight = FontWeight.Black, fontSize = 22.sp); Text("Correct", color = Muted, fontSize = 12.sp) }; Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) { Text("+${correct * 100}", color = Neon, fontWeight = FontWeight.Black, fontSize = 22.sp); Text("Streak XP", color = Muted, fontSize = 12.sp) } } }
+        Spacer(Modifier.weight(1f)); NrgButton(text = "PLAY AGAIN", onClick = onHome, modifier = Modifier.fillMaxWidth()); Spacer(Modifier.height(14.dp)); Text("Your results were saved to your profile.", color = Muted, fontSize = 12.sp); Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+fun GameScreen(pack: String, onBack: () -> Unit, onFinish: (Int, Int, Int) -> Unit) {
+    val context = LocalContext.current
+    val questions by produceState<List<Question>>(initialValue = emptyList(), key1 = context to pack) {
+        value = withContext(Dispatchers.Default) { QuestionBank.load(context, pack).take(3) }
+    }
+    var loadingProgress by remember { mutableFloatStateOf(0.08f) }
+    var questionIndex by remember { mutableIntStateOf(0) }
+    var typedAnswer by remember { mutableStateOf("") }
+    var submitted by remember { mutableStateOf(false) }
+    var score by remember { mutableIntStateOf(0) }
+    var correctCount by remember { mutableIntStateOf(0) }
+    var timeLeft by remember { mutableIntStateOf(30) }
+
+    LaunchedEffect(pack) {
+        while (loadingProgress < 0.9f) {
+            delay(120)
+            loadingProgress = (loadingProgress + 0.025f).coerceAtMost(0.9f)
+        }
+    }
+    LaunchedEffect(questions.isNotEmpty()) {
+        if (questions.isNotEmpty()) loadingProgress = 1f
+    }
+
+    LaunchedEffect(questionIndex, submitted, questions.isNotEmpty()) {
+        if (questions.isNotEmpty() && !submitted) {
+            timeLeft = 30
+            while (timeLeft > 0 && !submitted) {
+                delay(1000)
+                timeLeft--
+            }
+            if (timeLeft == 0 && !submitted) submitted = true
+        }
+    }
+
+    if (questions.isEmpty()) {
+        val packName = pack.replaceFirstChar { it.uppercase() }
+        Column(Modifier.fillMaxSize().padding(30.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(Modifier.size(72.dp).clip(RoundedCornerShape(22.dp)).background(Neon), contentAlignment = Alignment.Center) { Text("?", color = Black, fontWeight = FontWeight.Black, fontSize = 42.sp) }
+            Spacer(Modifier.height(24.dp)); Text("LOADING $packName", color = Neon, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.6.sp, fontSize = 13.sp)
+            Spacer(Modifier.height(10.dp)); Text("Opening the question vault…", color = Ink, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+            Spacer(Modifier.height(8.dp)); Text("Getting your pack ready for play.", color = Muted, fontSize = 13.sp)
+            Spacer(Modifier.height(26.dp)); LinearProgressIndicator(progress = { loadingProgress }, modifier = Modifier.fillMaxWidth().height(9.dp).clip(CircleShape), color = Neon, trackColor = DarkPurple)
+            Spacer(Modifier.height(10.dp)); Text("${(loadingProgress * 100).toInt()}%", color = Muted, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+        }
+        return
+    }
+
+    val question = questions[questionIndex]
+    val correctAnswer = question.answers[question.correct]
+    val answered = submitted
+    val isCorrect = typedAnswer.trim().equals(correctAnswer.trim(), ignoreCase = true)
+    val view = LocalView.current
+    val feedbackContext = LocalContext.current
+
+    LaunchedEffect(questionIndex, submitted) {
+        if (submitted) {
+            if (isCorrect) {
+                if (SettingsStore.read(feedbackContext).haptics) view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                Feedback.correct(feedbackContext)
+            } else {
+                if (SettingsStore.read(feedbackContext).haptics) view.performHapticFeedback(HapticFeedbackConstants.REJECT)
+                Feedback.incorrect(feedbackContext)
+            }
+        }
+    }
+
+    Column(Modifier.fillMaxSize().padding(horizontal = 22.dp)) {
+        Spacer(Modifier.height(24.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Ink, modifier = Modifier.size(24.dp).clickable { onBack() })
+            Spacer(Modifier.weight(1f)); Text("ROUND ${questionIndex + 1} / ${questions.size}", color = Muted, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+            Spacer(Modifier.width(14.dp)); Icon(Icons.Default.EmojiEvents, contentDescription = null, tint = Coral); Spacer(Modifier.width(5.dp)); Text("$score", fontWeight = FontWeight.Bold, color = Ink)
+        }
+        Spacer(Modifier.height(22.dp)); LinearProgressIndicator(progress = { (questionIndex + 1f) / questions.size }, modifier = Modifier.fillMaxWidth().height(7.dp).clip(CircleShape), color = Neon, trackColor = DarkPurple)
+        Spacer(Modifier.height(42.dp)); Text(question.category, color = Coral, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp)
+        Spacer(Modifier.height(12.dp)); Text(question.text, fontWeight = FontWeight.ExtraBold, fontSize = 29.sp, lineHeight = 34.sp, color = Ink)
+        Spacer(Modifier.height(28.dp))
+        if (!answered) {
+            OutlinedTextField(
+                value = typedAnswer,
+                onValueChange = { typedAnswer = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Type your answer") },
+                placeholder = { Text("What do you think?") },
+                singleLine = true,
+                shape = RoundedCornerShape(18.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = Neon,
+                    unfocusedBorderColor = Muted,
+                    focusedLabelColor = Neon,
+                    cursorColor = Neon,
+                    focusedTextColor = Ink,
+                    unfocusedTextColor = Ink
+                )
+            )
+            Spacer(Modifier.height(14.dp))
+            NrgButton(text = "SUBMIT ANSWER", onClick = { submitted = true }, enabled = typedAnswer.isNotBlank(), modifier = Modifier.fillMaxWidth())
+            Spacer(Modifier.height(10.dp))
+            NrgButton(text = "SKIP QUESTION", onClick = {
+                if (questionIndex < questions.lastIndex) {
+                    questionIndex++
+                    typedAnswer = ""
+                    submitted = false
+                } else onFinish(score, correctCount, questions.size)
+            }, modifier = Modifier.fillMaxWidth())
+        }
+        Spacer(Modifier.weight(1f))
+        if (answered) {
+            Text(if (isCorrect) "Correct! You’re keeping pace with the room." else if (typedAnswer.isBlank()) "Time’s up — the correct answer is $correctAnswer." else "Not quite — the correct answer is $correctAnswer.", color = if (isCorrect) Neon else Coral, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(8.dp)); Text("From ${question.source} · ${question.category}", color = Muted, fontSize = 11.sp)
+            Spacer(Modifier.height(12.dp))
+            NrgButton(text = if (questionIndex < questions.lastIndex) "NEXT QUESTION" else "SEE RESULTS", onClick = {
+                if (isCorrect) { score += 100; correctCount++ }
+                if (questionIndex < questions.lastIndex) {
+                    questionIndex++
+                    typedAnswer = ""
+                    submitted = false
+                } else onFinish(score, correctCount, questions.size)
+            }, modifier = Modifier.fillMaxWidth())
+        } else {
+            LinearProgressIndicator(progress = { timeLeft / 30f }, modifier = Modifier.fillMaxWidth().height(8.dp).clip(CircleShape), color = if (timeLeft <= 5) Coral else Neon, trackColor = DarkPurple)
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Default.Timer, contentDescription = null, tint = if (timeLeft <= 5) Coral else Neon, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("$timeLeft seconds", color = if (timeLeft <= 5) Coral else Muted, fontWeight = if (timeLeft <= 5) FontWeight.Bold else FontWeight.Normal, fontSize = 13.sp); Spacer(Modifier.weight(1f)); Text("1,284 playing now", color = Muted, fontSize = 13.sp) }
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
