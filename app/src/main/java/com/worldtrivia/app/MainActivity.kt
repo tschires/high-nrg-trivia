@@ -105,6 +105,7 @@ private data class RawQuestion(val category: String, val text: String, val answe
 private data class PlayerStats(val games: Int, val points: Int, val correct: Int, val answered: Int, val streak: Int)
 private data class AppSettings(val sound: Boolean, val haptics: Boolean)
 private data class ProfilePrivacy(val publicProfile: Boolean, val showAge: Boolean, val showLocation: Boolean, val showBio: Boolean)
+private data class CloudRanking(val uid: String, val name: String, val points: Int, val avatar: String)
 
 private object Feedback {
     private fun play(context: Context, resource: Int, volume: Float) {
@@ -165,6 +166,15 @@ private object StatsStore {
             .putInt("correct", old.correct + correct)
             .putInt("answered", old.answered + total)
             .putInt("streak", old.streak + 1)
+            .apply()
+    }
+    fun replace(context: Context, stats: PlayerStats) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putInt("games", stats.games)
+            .putInt("points", stats.points)
+            .putInt("correct", stats.correct)
+            .putInt("answered", stats.answered)
+            .putInt("streak", stats.streak)
             .apply()
     }
 }
@@ -250,18 +260,26 @@ private object ProfileCloudStore {
 
     fun save(context: Context, user: FirebaseUser, avatar: String = ProfileStore.avatar(context)) {
         val privacy = PrivacyStore.read(context)
+        val stats = StatsStore.read(context)
+        val publicAvatar = if (avatar.startsWith("uri:")) "avatar_neon_runner" else avatar
         val profile = mapOf(
             "name" to ProfileStore.name(context),
             "age" to ProfileStore.age(context),
             "location" to ProfileStore.location(context),
             "bio" to ProfileStore.bio(context),
-            "avatar" to avatar,
+            "avatar" to if (avatar.startsWith("uri:")) null else avatar,
+            "games" to stats.games,
+            "points" to stats.points,
+            "correct" to stats.correct,
+            "answered" to stats.answered,
+            "streak" to stats.streak,
             "publicProfile" to privacy.publicProfile,
             "showAge" to privacy.showAge,
             "showLocation" to privacy.showLocation,
             "showBio" to privacy.showBio
         )
         db.collection("profiles").document(user.uid).set(profile, SetOptions.merge())
+        db.collection("leaderboards").document(user.uid).set(mapOf("name" to ProfileStore.name(context), "points" to stats.points, "publicProfile" to privacy.publicProfile, "avatar" to publicAvatar), SetOptions.merge())
     }
 
     fun load(context: Context, user: FirebaseUser, onComplete: (String?) -> Unit) {
@@ -273,12 +291,21 @@ private object ProfileCloudStore {
             ProfileStore.saveProfile(context, snapshot.getString("name") ?: ProfileStore.name(context), snapshot.getString("age") ?: "", snapshot.getString("location") ?: "", snapshot.getString("bio") ?: "")
             val avatar = snapshot.getString("avatar") ?: ProfileStore.avatar(context)
             ProfileStore.saveAvatar(context, avatar)
+            StatsStore.replace(context, PlayerStats(snapshot.getLong("games")?.toInt() ?: 0, snapshot.getLong("points")?.toInt() ?: 0, snapshot.getLong("correct")?.toInt() ?: 0, snapshot.getLong("answered")?.toInt() ?: 0, snapshot.getLong("streak")?.toInt() ?: 0))
             PrivacyStore.setPublicProfile(context, snapshot.getBoolean("publicProfile") ?: true)
             PrivacyStore.setShowAge(context, snapshot.getBoolean("showAge") ?: false)
             PrivacyStore.setShowLocation(context, snapshot.getBoolean("showLocation") ?: false)
             PrivacyStore.setShowBio(context, snapshot.getBoolean("showBio") ?: false)
             onComplete(avatar)
         }.addOnFailureListener { onComplete(null) }
+    }
+
+    fun loadRankings(onComplete: (List<CloudRanking>) -> Unit) {
+        db.collection("leaderboards").whereEqualTo("publicProfile", true).get()
+            .addOnSuccessListener { snapshot ->
+                onComplete(snapshot.documents.map { doc -> CloudRanking(doc.id, doc.getString("name") ?: "Player", doc.getLong("points")?.toInt() ?: 0, doc.getString("avatar") ?: "avatar_neon_runner") }.sortedByDescending { it.points }.take(10))
+            }
+            .addOnFailureListener { onComplete(emptyList()) }
     }
 }
 
@@ -397,6 +424,9 @@ private fun NrgButton(
 @Composable
 fun HomeScreen(onPlay: (String) -> Unit, onTab: (String) -> Unit, onSettings: () -> Unit, onPackStore: () -> Unit) {
     var selectedPack by remember { mutableStateOf("general") }
+    val liveRankings by produceState<List<CloudRanking>>(initialValue = emptyList()) {
+        ProfileCloudStore.loadRankings { value = it }
+    }
     Box(Modifier.fillMaxSize()) {
     LazyColumn(modifier = Modifier.fillMaxSize().padding(horizontal = 22.dp).padding(bottom = 105.dp)) {
         item {
@@ -442,19 +472,19 @@ fun HomeScreen(onPlay: (String) -> Unit, onTab: (String) -> Unit, onSettings: ()
             Spacer(Modifier.height(10.dp))
             Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(vertical = 8.dp)) {
-                    listOf(
-                        Triple("🥇", "Maya R.", "🇨🇦  12,840 pts"),
-                        Triple("🥈", "Leo T.", "🇧🇷  12,210 pts"),
-                        Triple("🥉", "Aisha K.", "🇬🇧  11,965 pts")
-                    ).forEach { (rank, name, scoreText) ->
+                    if (liveRankings.isEmpty()) {
+                        Text("No public players yet.", color = Ink, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp))
+                        Text("Sign in and finish a round to start the real leaderboard.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp))
+                    } else liveRankings.take(3).forEachIndexed { index, entry ->
                         Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(rank, fontSize = 22.sp)
+                            Text(listOf("🥇", "🥈", "🥉")[index], fontSize = 22.sp)
                             Spacer(Modifier.width(14.dp))
+                            PlayerAvatar(entry.avatar, Modifier.size(34.dp).clip(CircleShape))
+                            Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(name, color = Ink, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                                Text(scoreText, color = Muted, fontSize = 12.sp)
+                                Text(entry.name, color = Ink, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                Text("${entry.points} pts", color = Muted, fontSize = 12.sp)
                             }
-                            Text("+${listOf(340, 280, 210)[listOf("Maya R.", "Leo T.", "Aisha K.").indexOf(name)]} today", color = Color(0xFF258151), fontWeight = FontWeight.Bold, fontSize = 11.sp)
                         }
                     }
                 }
@@ -483,22 +513,33 @@ private fun BottomNav(selected: String, onTab: (String) -> Unit) {
 
 @Composable
 fun RankingsScreen(onTab: (String) -> Unit) {
+    val rankings by produceState<List<CloudRanking>>(initialValue = emptyList()) {
+        ProfileCloudStore.loadRankings { value = it }
+    }
+    val currentUserId = FirebaseAuth.getInstance().currentUser?.uid
+    val position = rankings.indexOfFirst { it.uid == currentUserId }.takeIf { it >= 0 }?.plus(1)
     Column(Modifier.fillMaxSize().padding(horizontal = 22.dp)) {
         Spacer(Modifier.height(32.dp)); Text("GLOBAL RANKINGS", color = Neon, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp)
         Text("Top players\nthis week.", color = Ink, fontWeight = FontWeight.ExtraBold, fontSize = 36.sp, lineHeight = 40.sp)
-        Spacer(Modifier.height(18.dp)); Text("Preview rankings now. Live global rankings are coming soon.", color = Muted)
+        Spacer(Modifier.height(18.dp)); Text("Live rankings from players with public profiles.", color = Muted)
         Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Purple), modifier = Modifier.fillMaxWidth().padding(top = 24.dp)) {
-            Row(Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text("YOUR POSITION", color = Neon, fontWeight = FontWeight.Bold, fontSize = 11.sp); Text("#842", color = Ink, fontWeight = FontWeight.Black, fontSize = 32.sp) }; Text("↑ 38 spots", color = Neon, fontWeight = FontWeight.Bold) }
+            Row(Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text("YOUR POSITION", color = Neon, fontWeight = FontWeight.Bold, fontSize = 11.sp); Text(position?.let { "#$it" } ?: "#—", color = Ink, fontWeight = FontWeight.Black, fontSize = 32.sp) }; Text(if (currentUserId == null) "SIGN IN TO RANK" else if (position == null) "KEEP PLAYING" else "TOP PLAYER", color = Neon, fontWeight = FontWeight.Bold, fontSize = 11.sp) }
         }
-        Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth().padding(top = 14.dp)) {
-            Column(Modifier.padding(horizontal = 18.dp, vertical = 8.dp)) {
-                listOf(Triple("1", "Maya R.", "12,840"), Triple("2", "Leo T.", "12,210"), Triple("3", "Aisha K.", "11,965"), Triple("4", "Jon B.", "11,720")).forEach { entry ->
-                    val (rank, name, points) = entry
-                    Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) { Text(rank, color = if (rank == "1") Neon else Muted, fontWeight = FontWeight.Black, fontSize = 20.sp, modifier = Modifier.width(32.dp)); Box(Modifier.size(34.dp).clip(CircleShape).background(DarkPurple), contentAlignment = Alignment.Center) { Text(name.take(1), color = Neon, fontWeight = FontWeight.Black) }; Spacer(Modifier.width(12.dp)); Text(name, color = Ink, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f)); Text(points, color = Muted, fontWeight = FontWeight.Bold, fontSize = 12.sp) }
+        LazyColumn(contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp), modifier = Modifier.weight(1f).padding(top = 14.dp)) {
+            item {
+                Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(horizontal = 18.dp, vertical = 8.dp)) {
+                        if (rankings.isEmpty()) {
+                            Text("No public scores yet.", color = Ink, fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 18.dp))
+                            Text(if (currentUserId == null) "Create an account and finish a round to appear here." else "Finish a round to claim your first score.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(bottom = 12.dp))
+                        } else rankings.forEachIndexed { index, entry ->
+                            Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) { Text((index + 1).toString(), color = if (index == 0) Neon else Muted, fontWeight = FontWeight.Black, fontSize = 20.sp, modifier = Modifier.width(32.dp)); PlayerAvatar(entry.avatar, Modifier.size(34.dp).clip(CircleShape)); Spacer(Modifier.width(12.dp)); Text(entry.name, color = Ink, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f)); Text("${entry.points} pts", color = Muted, fontWeight = FontWeight.Bold, fontSize = 12.sp) }
+                        }
+                    }
                 }
             }
         }
-        Spacer(Modifier.weight(1f)); BottomNav(selected = "rankings", onTab = onTab); Spacer(Modifier.height(18.dp))
+        BottomNav(selected = "rankings", onTab = onTab); Spacer(Modifier.height(18.dp))
     }
 }
 
@@ -620,7 +661,6 @@ fun AvatarScreen(onBack: () -> Unit) {
         if (uri != null) {
             runCatching { context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
             ProfileStore.saveAvatar(context, "uri:$uri")
-            FirebaseAuth.getInstance().currentUser?.let { ProfileCloudStore.save(context, it, "uri:$uri") }
             onBack()
         }
     }
@@ -640,6 +680,7 @@ fun AvatarScreen(onBack: () -> Unit) {
                 }
             }
         }
+        Text("Custom images stay on this phone for now.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
         Spacer(Modifier.height(20.dp)); NrgButton(text = "UPLOAD YOUR IMAGE", onClick = { uploadLauncher.launch(arrayOf("image/*")) }, modifier = Modifier.fillMaxWidth())
         Spacer(Modifier.weight(1f)); Text("Your avatar is saved on this phone.", color = Muted, fontSize = 12.sp); Spacer(Modifier.height(24.dp))
     }
@@ -693,7 +734,10 @@ fun PackStoreScreen(onBack: () -> Unit) {
 @Composable
 fun ResultsScreen(score: Int, correct: Int, total: Int, onHome: () -> Unit) {
     val context = LocalContext.current
-    LaunchedEffect(score, correct, total) { StatsStore.record(context, score, correct, total) }
+    LaunchedEffect(score, correct, total) {
+        StatsStore.record(context, score, correct, total)
+        FirebaseAuth.getInstance().currentUser?.let { ProfileCloudStore.save(context, it) }
+    }
     Column(Modifier.fillMaxSize().padding(horizontal = 22.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Spacer(Modifier.height(62.dp)); Text("ROUND COMPLETE", color = Neon, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp)
         Text("You brought the\nenergy.", color = Ink, fontWeight = FontWeight.Black, fontSize = 38.sp, lineHeight = 42.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
