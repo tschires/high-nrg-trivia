@@ -434,37 +434,21 @@ private object RoomStore {
     }
 
     fun joinGlobal(user: FirebaseUser, name: String, avatar: String, questions: List<Question>, onComplete: (String?, String?) -> Unit) {
-        val code = "GLOBAL-MIX"
-        val roomRef = db.collection("rooms").document(code)
-        roomRef.get().addOnSuccessListener { room ->
-            val packed = questions.map { mapOf("category" to it.category, "text" to it.text, "source" to it.source) }
-            val updates = mutableMapOf<String, Any>()
-            var resetQuestions = false
-            if (!room.exists()) {
-                updates["hostUid"] = user.uid; updates["visibility"] = "global"; updates["status"] = "playing"; updates["questionIndex"] = 0; updates["startedAt"] = System.currentTimeMillis(); updates["questions"] = packed
-                resetQuestions = true
-            } else if (room.getString("hostUid").isNullOrBlank()) {
-                updates["hostUid"] = user.uid
-                updates["status"] = "playing"; updates["startedAt"] = System.currentTimeMillis()
-                if (room.getString("status") == "results") { updates["questionIndex"] = 0; updates["questions"] = packed; resetQuestions = true }
+        val packed = questions.map { mapOf("category" to it.category, "text" to it.text, "answer" to it.answers[it.correct], "source" to it.source) }
+        FirebaseFunctions.getInstance().getHttpsCallable("joinGlobalMix")
+            .call(mapOf("name" to name, "avatar" to if (avatar.startsWith("uri:")) "avatar_neon_runner" else avatar, "questions" to packed))
+            .addOnSuccessListener { result ->
+                val roomId = (result.data as? Map<*, *>)?.get("roomId")?.toString()
+                if (roomId.isNullOrBlank()) onComplete(null, "Could not find a Global Mix room.") else onComplete(roomId, null)
             }
-            val roomWrite = if (!room.exists()) roomRef.set(updates) else if (updates.isNotEmpty()) roomRef.update(updates) else com.google.android.gms.tasks.Tasks.forResult(null)
-            roomWrite.addOnSuccessListener {
-                val keyWrite = if (resetQuestions) {
-                    val keyBatch = db.batch()
-                    questions.forEachIndexed { index, question -> keyBatch.set(roomRef.collection("answerKeys").document(index.toString()), mapOf("answer" to question.answers[question.correct])) }
-                    keyBatch.commit()
-                } else com.google.android.gms.tasks.Tasks.forResult(null)
-                keyWrite.addOnSuccessListener {
-                    roomRef.collection("players").document(user.uid).set(mapOf("name" to name, "avatar" to if (avatar.startsWith("uri:")) "avatar_neon_runner" else avatar))
-                        .addOnSuccessListener { onComplete(code, null) }
-                        .addOnFailureListener { onComplete(null, it.localizedMessage ?: "Could not join Global Mix.") }
-                }.addOnFailureListener { onComplete(null, it.localizedMessage ?: "Could not save the Global Mix answer key.") }
-            }.addOnFailureListener { onComplete(null, it.localizedMessage ?: "Could not join Global Mix.") }
-        }.addOnFailureListener { onComplete(null, it.localizedMessage ?: "Could not check Global Mix.") }
+            .addOnFailureListener { onComplete(null, it.localizedMessage ?: "Could not join Global Mix.") }
     }
 
     fun leave(code: String, user: FirebaseUser) {
+        if (code.startsWith("GLOBAL-MIX-")) {
+            FirebaseFunctions.getInstance().getHttpsCallable("leaveGlobalMix").call(mapOf("roomId" to code))
+            return
+        }
         val roomRef = db.collection("rooms").document(code)
         roomRef.collection("players").document(user.uid).delete().addOnSuccessListener {
             if (code == "GLOBAL-MIX") {
@@ -900,19 +884,19 @@ private fun GlobalMixScreen(onBack: () -> Unit) {
     val user = FirebaseAuth.getInstance().currentUser
     var players by remember { mutableStateOf<List<RoomPlayer>>(emptyList()) }
     var session by remember { mutableStateOf<RoomSession?>(null) }
-    var joined by remember { mutableStateOf(false) }
+    var roomCode by remember { mutableStateOf<String?>(null) }
     var errorMessage by remember { mutableStateOf("") }
     LaunchedEffect(user?.uid) {
         if (user != null) {
             RoomStore.joinGlobal(user, ProfileStore.name(context), ProfileStore.avatar(context), QuestionBank.load(context, "general")) { code, error ->
-                joined = code != null
+                roomCode = code
                 errorMessage = error ?: ""
             }
         }
     }
-    DisposableEffect(joined) {
-        val playerRegistration = if (joined) RoomStore.listen("GLOBAL-MIX") { players = it } else null
-        val sessionRegistration = if (joined) RoomStore.listenSession("GLOBAL-MIX") { session = it } else null
+    DisposableEffect(roomCode) {
+        val playerRegistration = roomCode?.let { code -> RoomStore.listen(code) { players = it } }
+        val sessionRegistration = roomCode?.let { code -> RoomStore.listenSession(code) { session = it } }
         onDispose { playerRegistration?.remove(); sessionRegistration?.remove() }
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 22.dp)) {
@@ -920,12 +904,12 @@ private fun GlobalMixScreen(onBack: () -> Unit) {
         if (user == null) {
             Text("Sign in to join worldwide play.", color = Ink, fontWeight = FontWeight.Black, fontSize = 32.sp, modifier = Modifier.padding(top = 24.dp))
             Text("Global Mix is always open—no room code required.", color = Muted, modifier = Modifier.padding(top = 8.dp))
-        } else if (!joined) {
+        } else if (roomCode == null) {
             Text("Joining the live game…", color = Ink, fontWeight = FontWeight.Black, fontSize = 30.sp, modifier = Modifier.padding(top = 24.dp))
             Text(if (errorMessage.isBlank()) "Connecting you to everyone playing now." else errorMessage, color = if (errorMessage.isBlank()) Muted else Coral, modifier = Modifier.padding(top = 8.dp))
             Spacer(Modifier.height(20.dp)); LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = Neon, trackColor = DarkPurple)
         } else {
-            MultiplayerMatchScreen(code = "GLOBAL-MIX", user = user, players = players, session = session ?: RoomSession(user.uid, "paused", 0, 0L, emptyList()), global = true, onLeave = { RoomStore.leave("GLOBAL-MIX", user); onBack() })
+            MultiplayerMatchScreen(code = roomCode ?: "", user = user, players = players, session = session ?: RoomSession(user.uid, "paused", 0, 0L, emptyList()), global = true, onLeave = { roomCode?.let { RoomStore.leave(it, user) }; onBack() })
         }
         Spacer(Modifier.weight(1f)); Spacer(Modifier.height(24.dp))
     }
