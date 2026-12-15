@@ -840,7 +840,7 @@ private fun GlobalMixScreen(onBack: () -> Unit) {
             Text(if (errorMessage.isBlank()) "Connecting you to everyone playing now." else errorMessage, color = if (errorMessage.isBlank()) Muted else Coral, modifier = Modifier.padding(top = 8.dp))
             Spacer(Modifier.height(20.dp)); LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = Neon, trackColor = DarkPurple)
         } else {
-            MultiplayerMatchScreen(code = "GLOBAL MIX", user = user, players = players, session = session ?: RoomSession(user.uid, "paused", 0, 0L, emptyList()), global = true, onLeave = { RoomStore.leave("GLOBAL-MIX", user); onBack() })
+            MultiplayerMatchScreen(code = "GLOBAL-MIX", user = user, players = players, session = session ?: RoomSession(user.uid, "paused", 0, 0L, emptyList()), global = true, onLeave = { RoomStore.leave("GLOBAL-MIX", user); onBack() })
         }
         Spacer(Modifier.weight(1f)); Spacer(Modifier.height(24.dp))
     }
@@ -943,7 +943,7 @@ private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: Li
     if (session.status == "results") {
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
             Spacer(Modifier.height(24.dp)); Text("MATCH COMPLETE", color = Neon, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp)
-            Text("Room $code", color = Ink, fontWeight = FontWeight.Black, fontSize = 30.sp, modifier = Modifier.padding(top = 12.dp))
+            Text(if (global) "Global Mix" else "Room $code", color = Ink, fontWeight = FontWeight.Black, fontSize = 30.sp, modifier = Modifier.padding(top = 12.dp))
             Text("Your score", color = Muted, modifier = Modifier.padding(top = 24.dp)); Text(score.toString(), color = Neon, fontWeight = FontWeight.Black, fontSize = 48.sp)
             Spacer(Modifier.height(24.dp)); NrgButton(text = "LEAVE MATCH", onClick = onLeave, modifier = Modifier.fillMaxWidth())
         }
@@ -955,7 +955,7 @@ private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: Li
         return
     }
     Column(Modifier.fillMaxWidth()) {
-        Spacer(Modifier.height(22.dp)); Row(verticalAlignment = Alignment.CenterVertically) { Text("ROOM $code", color = Neon, fontWeight = FontWeight.Bold, letterSpacing = 1.4.sp, fontSize = 12.sp, modifier = Modifier.weight(1f)); Text("${session.questionIndex + 1} / ${session.questions.size}", color = Muted, fontWeight = FontWeight.Bold); Spacer(Modifier.width(12.dp)); Text("$score pts", color = Ink, fontWeight = FontWeight.Bold) }
+        Spacer(Modifier.height(22.dp)); Row(verticalAlignment = Alignment.CenterVertically) { Text(if (global) "GLOBAL MIX" else "ROOM $code", color = Neon, fontWeight = FontWeight.Bold, letterSpacing = 1.4.sp, fontSize = 12.sp, modifier = Modifier.weight(1f)); Text("${session.questionIndex + 1} / ${session.questions.size}", color = Muted, fontWeight = FontWeight.Bold); Spacer(Modifier.width(12.dp)); Text("$score pts", color = Ink, fontWeight = FontWeight.Bold) }
         Spacer(Modifier.height(18.dp)); LinearProgressIndicator(progress = { (session.questionIndex + 1f) / session.questions.size }, modifier = Modifier.fillMaxWidth().height(7.dp).clip(CircleShape), color = Neon, trackColor = DarkPurple)
         Spacer(Modifier.height(30.dp)); Text(question.category, color = Coral, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp); Spacer(Modifier.height(10.dp)); Text(question.text, color = Ink, fontWeight = FontWeight.ExtraBold, fontSize = 27.sp, lineHeight = 33.sp)
         Spacer(Modifier.height(22.dp)); OutlinedTextField(value = typedAnswer, onValueChange = { typedAnswer = it }, enabled = !submitted && timeLeft > 0, modifier = Modifier.fillMaxWidth(), label = { Text("Type your answer") }, singleLine = true, colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Neon, unfocusedBorderColor = Muted, focusedLabelColor = Neon, cursorColor = Neon, focusedTextColor = Ink, unfocusedTextColor = Ink))
