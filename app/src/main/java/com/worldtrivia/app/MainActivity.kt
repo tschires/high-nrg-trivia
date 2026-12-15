@@ -335,8 +335,8 @@ private object RoomStore {
         roomRef.get().addOnSuccessListener { room ->
             if (!room.exists()) {
                 onComplete(null, "Room not found.")
-            } else if (room.getString("status") != "waiting") {
-                onComplete(null, "That room has already started.")
+            } else if (room.getString("status") !in listOf("waiting", "playing")) {
+                onComplete(null, "That room is not accepting players right now.")
             } else {
                 roomRef.collection("players").document(user.uid).set(mapOf("name" to name, "avatar" to if (avatar.startsWith("uri:")) "avatar_neon_runner" else avatar))
                     .addOnSuccessListener { onComplete(normalized, null) }
@@ -362,6 +362,11 @@ private object RoomStore {
             }
         }
 
+    fun listenAnswers(code: String, questionIndex: Int, onCount: (Int) -> Unit): com.google.firebase.firestore.ListenerRegistration =
+        db.collection("rooms").document(code).collection("answers").whereEqualTo("questionIndex", questionIndex).addSnapshotListener { snapshot, _ ->
+            onCount(snapshot?.size() ?: 0)
+        }
+
     fun start(code: String, user: FirebaseUser, questions: List<Question>, onComplete: (String?) -> Unit) {
         val packed = questions.map { mapOf("category" to it.category, "text" to it.text, "answer" to it.answers[it.correct], "source" to it.source) }
         db.collection("rooms").document(code).update(mapOf("status" to "playing", "questionIndex" to 0, "startedAt" to System.currentTimeMillis(), "questions" to packed))
@@ -380,8 +385,40 @@ private object RoomStore {
             .addOnSuccessListener { onComplete(null) }.addOnFailureListener { onComplete(it.localizedMessage ?: "Could not submit answer.") }
     }
 
+    fun joinGlobal(user: FirebaseUser, name: String, avatar: String, questions: List<Question>, onComplete: (String?, String?) -> Unit) {
+        val code = "GLOBAL-MIX"
+        val roomRef = db.collection("rooms").document(code)
+        roomRef.get().addOnSuccessListener { room ->
+            val packed = questions.map { mapOf("category" to it.category, "text" to it.text, "answer" to it.answers[it.correct], "source" to it.source) }
+            val updates = mutableMapOf<String, Any>()
+            if (!room.exists()) {
+                updates["hostUid"] = user.uid; updates["visibility"] = "global"; updates["status"] = "playing"; updates["questionIndex"] = 0; updates["startedAt"] = System.currentTimeMillis(); updates["questions"] = packed
+            } else if (room.getString("hostUid").isNullOrBlank()) {
+                updates["hostUid"] = user.uid
+                updates["status"] = "playing"; updates["startedAt"] = System.currentTimeMillis()
+                if (room.getString("status") == "results") { updates["questionIndex"] = 0; updates["questions"] = packed }
+            } else if (room.getString("status") == "paused" || room.getString("status") == "results") {
+                updates["status"] = "playing"; updates["startedAt"] = System.currentTimeMillis()
+                if (room.getString("status") == "results") { updates["questionIndex"] = 0; updates["questions"] = packed }
+            }
+            val write = if (!room.exists()) roomRef.set(updates) else if (updates.isEmpty()) com.google.android.gms.tasks.Tasks.forResult(null) else roomRef.update(updates)
+            write.addOnSuccessListener {
+                roomRef.collection("players").document(user.uid).set(mapOf("name" to name, "avatar" to if (avatar.startsWith("uri:")) "avatar_neon_runner" else avatar))
+                    .addOnSuccessListener { onComplete(code, null) }
+                    .addOnFailureListener { onComplete(null, it.localizedMessage ?: "Could not join Global Mix.") }
+            }.addOnFailureListener { onComplete(null, it.localizedMessage ?: "Could not join Global Mix.") }
+        }.addOnFailureListener { onComplete(null, it.localizedMessage ?: "Could not check Global Mix.") }
+    }
+
     fun leave(code: String, user: FirebaseUser) {
-        db.collection("rooms").document(code).collection("players").document(user.uid).delete()
+        val roomRef = db.collection("rooms").document(code)
+        roomRef.collection("players").document(user.uid).delete().addOnSuccessListener {
+            if (code == "GLOBAL-MIX") {
+                roomRef.collection("players").limit(1).get().addOnSuccessListener { remaining ->
+                    if (remaining.isEmpty) roomRef.update(mapOf("status" to "paused", "hostUid" to ""))
+                }
+            }
+        }
     }
 
     fun listPublic(onComplete: (List<PublicRoom>) -> Unit) {
@@ -432,11 +469,12 @@ fun HighNRGTriviaApp() {
             "packs" -> PackStoreScreen(onBack = { screen = "home" })
             "avatar" -> AvatarScreen(onBack = { screen = "home" })
             "auth" -> AuthScreen(onBack = { screen = "home" })
-            "rooms" -> RoomScreen(onBack = { screen = "home" }, onAccount = { screen = "auth" })
+            "rooms" -> RoomScreen(onBack = { screen = "home" }, onAccount = { screen = "auth" }, onGlobalMix = { screen = "global" })
+            "global" -> GlobalMixScreen(onBack = { screen = "home" })
             else -> when (tab) {
                 "rankings" -> RankingsScreen(onTab = { tab = it })
                 "profile" -> ProfileScreen(onTab = { tab = it }, onSettings = { screen = "settings" }, onAvatar = { screen = "avatar" }, onAccount = { screen = "auth" })
-                else -> HomeScreen(onPlay = { selectedPack = it; screen = "game" }, onTab = { tab = it }, onSettings = { screen = "settings" }, onPackStore = { screen = "packs" }, onRooms = { screen = "rooms" })
+                else -> HomeScreen(onPlay = { selectedPack = it; screen = "game" }, onTab = { tab = it }, onSettings = { screen = "settings" }, onPackStore = { screen = "packs" }, onRooms = { screen = "rooms" }, onGlobalMix = { screen = "global" })
             }
         }
         if (showExitDialog) {
@@ -505,7 +543,7 @@ private fun NrgButton(
 }
 
 @Composable
-fun HomeScreen(onPlay: (String) -> Unit, onTab: (String) -> Unit, onSettings: () -> Unit, onPackStore: () -> Unit, onRooms: () -> Unit) {
+fun HomeScreen(onPlay: (String) -> Unit, onTab: (String) -> Unit, onSettings: () -> Unit, onPackStore: () -> Unit, onRooms: () -> Unit, onGlobalMix: () -> Unit) {
     var selectedPack by remember { mutableStateOf("general") }
     val liveRankings by produceState<List<CloudRanking>>(initialValue = emptyList()) {
         ProfileCloudStore.loadRankings { value = it }
@@ -523,9 +561,9 @@ fun HomeScreen(onPlay: (String) -> Unit, onTab: (String) -> Unit, onSettings: ()
                 Icon(Icons.Default.Settings, contentDescription = "Settings", tint = Muted, modifier = Modifier.size(22.dp).clickable { onSettings() })
             }
             Spacer(Modifier.height(34.dp))
-            Text("Think fast.\nGo worldwide soon.", fontWeight = FontWeight.ExtraBold, fontSize = 38.sp, lineHeight = 42.sp, color = Ink)
+            Text("Think fast.\nPlay worldwide.", fontWeight = FontWeight.ExtraBold, fontSize = 38.sp, lineHeight = 42.sp, color = Ink)
             Spacer(Modifier.height(12.dp))
-            Text("Local quick matches now. Global multiplayer is coming soon.", color = Muted, fontSize = 16.sp)
+            Text("Quick local matches, private rooms, and an always-open Global Mix.", color = Muted, fontSize = 16.sp)
             Spacer(Modifier.height(26.dp))
             NrgButton(text = "PLAY LOCAL MATCH  →", onClick = { onPlay(selectedPack) }, modifier = Modifier.fillMaxWidth())
             Spacer(Modifier.height(28.dp))
@@ -536,10 +574,11 @@ fun HomeScreen(onPlay: (String) -> Unit, onTab: (String) -> Unit, onSettings: ()
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Default.Groups, contentDescription = null, tint = Neon)
                         Spacer(Modifier.width(8.dp)); Text("GLOBAL MIX", color = Neon, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                        Spacer(Modifier.weight(1f)); Text("COMING SOON", color = Neon, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Spacer(Modifier.weight(1f)); Text("LIVE NOW", color = Neon, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     }
                     Spacer(Modifier.height(12.dp)); Text("Play with everyone around the world", color = Ink, fontWeight = FontWeight.Bold, fontSize = 20.sp)
-                    Spacer(Modifier.height(5.dp)); Text("Online rooms, live matches, and global rankings are on the way.", color = Muted)
+                    Spacer(Modifier.height(5.dp)); Text("Join instantly. No code, no waiting room, and late players can jump in.", color = Muted)
+                    Spacer(Modifier.height(14.dp)); NrgButton(text = "JOIN GLOBAL MIX", onClick = onGlobalMix, modifier = Modifier.fillMaxWidth())
                 }
             }
             Spacer(Modifier.height(12.dp)); NrgButton(text = "CREATE OR JOIN A ROOM", onClick = onRooms, modifier = Modifier.fillMaxWidth())
@@ -771,21 +810,53 @@ fun AvatarScreen(onBack: () -> Unit) {
 }
 
 @Composable
-fun RoomScreen(onBack: () -> Unit, onAccount: () -> Unit) {
+private fun GlobalMixScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val user = FirebaseAuth.getInstance().currentUser
+    var players by remember { mutableStateOf<List<RoomPlayer>>(emptyList()) }
+    var session by remember { mutableStateOf<RoomSession?>(null) }
+    var joined by remember { mutableStateOf(false) }
+    var errorMessage by remember { mutableStateOf("") }
+    LaunchedEffect(user?.uid) {
+        if (user != null) {
+            RoomStore.joinGlobal(user, ProfileStore.name(context), ProfileStore.avatar(context), QuestionBank.load(context, "general")) { code, error ->
+                joined = code != null
+                errorMessage = error ?: ""
+            }
+        }
+    }
+    DisposableEffect(joined) {
+        val playerRegistration = if (joined) RoomStore.listen("GLOBAL-MIX") { players = it } else null
+        val sessionRegistration = if (joined) RoomStore.listenSession("GLOBAL-MIX") { session = it } else null
+        onDispose { playerRegistration?.remove(); sessionRegistration?.remove() }
+    }
+    Column(Modifier.fillMaxSize().padding(horizontal = 22.dp)) {
+        Spacer(Modifier.height(32.dp)); Row(verticalAlignment = Alignment.CenterVertically) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Ink, modifier = Modifier.size(24.dp).clickable { user?.let { RoomStore.leave("GLOBAL-MIX", it) }; onBack() }); Spacer(Modifier.width(14.dp)); Text("GLOBAL MIX", color = Neon, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp) }
+        if (user == null) {
+            Text("Sign in to join worldwide play.", color = Ink, fontWeight = FontWeight.Black, fontSize = 32.sp, modifier = Modifier.padding(top = 24.dp))
+            Text("Global Mix is always open—no room code required.", color = Muted, modifier = Modifier.padding(top = 8.dp))
+        } else if (!joined) {
+            Text("Joining the live game…", color = Ink, fontWeight = FontWeight.Black, fontSize = 30.sp, modifier = Modifier.padding(top = 24.dp))
+            Text(if (errorMessage.isBlank()) "Connecting you to everyone playing now." else errorMessage, color = if (errorMessage.isBlank()) Muted else Coral, modifier = Modifier.padding(top = 8.dp))
+            Spacer(Modifier.height(20.dp)); LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = Neon, trackColor = DarkPurple)
+        } else {
+            MultiplayerMatchScreen(code = "GLOBAL MIX", user = user, players = players, session = session ?: RoomSession(user.uid, "paused", 0, 0L, emptyList()), global = true, onLeave = { RoomStore.leave("GLOBAL-MIX", user); onBack() })
+        }
+        Spacer(Modifier.weight(1f)); Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+fun RoomScreen(onBack: () -> Unit, onAccount: () -> Unit, onGlobalMix: () -> Unit) {
     val context = LocalContext.current
     val user = remember { FirebaseAuth.getInstance().currentUser }
     var roomCode by remember { mutableStateOf<String?>(null) }
     var codeInput by remember { mutableStateOf("") }
     var players by remember { mutableStateOf<List<RoomPlayer>>(emptyList()) }
     var session by remember { mutableStateOf<RoomSession?>(null) }
-    var publicRooms by remember { mutableStateOf<List<PublicRoom>>(emptyList()) }
-    var visibility by remember { mutableStateOf("private") }
     var copied by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
-    LaunchedEffect(user?.uid, roomCode) {
-        if (user != null && roomCode == null) RoomStore.listPublic { publicRooms = it }
-    }
     DisposableEffect(roomCode) {
         val playerRegistration = roomCode?.let { code -> RoomStore.listen(code) { players = it } }
         val sessionRegistration = roomCode?.let { code -> RoomStore.listenSession(code) { session = it } }
@@ -799,19 +870,12 @@ fun RoomScreen(onBack: () -> Unit, onAccount: () -> Unit) {
             Spacer(Modifier.height(24.dp)); NrgButton(text = "SIGN IN OR CREATE ACCOUNT", onClick = onAccount, modifier = Modifier.fillMaxWidth())
         } else if (roomCode == null) {
             Text("Play with your people.", color = Ink, fontWeight = FontWeight.Black, fontSize = 34.sp, lineHeight = 38.sp, modifier = Modifier.padding(top = 22.dp))
-            Text("Create a private room or join public rooms anywhere.", color = Muted, modifier = Modifier.padding(top = 8.dp))
-            Spacer(Modifier.height(20.dp)); Text("ROOM VISIBILITY", color = Muted, fontWeight = FontWeight.Bold, fontSize = 12.sp, letterSpacing = 1.2.sp)
-            Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("private" to "PRIVATE", "public" to "PUBLIC").forEach { (id, label) ->
-                    val active = visibility == id
-                    Text(label, color = if (active) Black else Muted, fontWeight = FontWeight.Bold, fontSize = 12.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).background(if (active) Neon else Surface).clickable { visibility = id }.padding(vertical = 13.dp))
-                }
-            }
-            Text(if (visibility == "private") "Private rooms require a code." else "Public rooms appear in the list below.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
-            Spacer(Modifier.height(14.dp)); NrgButton(text = if (busy) "CREATING…" else "CREATE ${visibility.uppercase()} ROOM", enabled = !busy, onClick = {
+            Text("Create a private room or join one with a code.", color = Muted, modifier = Modifier.padding(top = 8.dp))
+            Spacer(Modifier.height(20.dp)); NrgButton(text = if (busy) "CREATING…" else "CREATE PRIVATE ROOM", enabled = !busy, onClick = {
                 busy = true; errorMessage = ""
-                RoomStore.create(user, ProfileStore.name(context), ProfileStore.avatar(context), visibility) { code, error -> busy = false; roomCode = code; errorMessage = error ?: "" }
+                RoomStore.create(user, ProfileStore.name(context), ProfileStore.avatar(context), "private") { code, error -> busy = false; roomCode = code; errorMessage = error ?: "" }
             }, modifier = Modifier.fillMaxWidth())
+            Spacer(Modifier.height(10.dp)); NrgButton(text = "JOIN GLOBAL MIX", onClick = onGlobalMix, modifier = Modifier.fillMaxWidth())
             Spacer(Modifier.height(18.dp)); Text("OR JOIN WITH A CODE", color = Muted, fontWeight = FontWeight.Bold, fontSize = 12.sp, letterSpacing = 1.2.sp)
             OutlinedTextField(value = codeInput, onValueChange = { codeInput = it.uppercase().take(6); errorMessage = "" }, label = { Text("Room code") }, placeholder = { Text("ABC123") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 10.dp), colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Neon, unfocusedBorderColor = Muted, focusedLabelColor = Neon, cursorColor = Neon, focusedTextColor = Ink, unfocusedTextColor = Ink))
             Spacer(Modifier.height(10.dp)); NrgButton(text = if (busy) "JOINING…" else "JOIN ROOM", enabled = !busy && codeInput.length == 6, onClick = {
@@ -819,16 +883,8 @@ fun RoomScreen(onBack: () -> Unit, onAccount: () -> Unit) {
                 RoomStore.join(codeInput, user, ProfileStore.name(context), ProfileStore.avatar(context)) { code, error -> busy = false; roomCode = code; errorMessage = error ?: "" }
             }, modifier = Modifier.fillMaxWidth())
             if (errorMessage.isNotBlank()) Text(errorMessage, color = Coral, fontSize = 12.sp, modifier = Modifier.padding(top = 12.dp))
-            if (publicRooms.isNotEmpty()) {
-                Spacer(Modifier.height(24.dp)); Text("PUBLIC ROOMS", color = Muted, fontWeight = FontWeight.Bold, fontSize = 12.sp, letterSpacing = 1.2.sp)
-                publicRooms.forEach { room ->
-                    Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
-                        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) { Text(room.code, color = Neon, fontWeight = FontWeight.Black, letterSpacing = 2.sp, modifier = Modifier.weight(1f)); TextButton(onClick = { codeInput = room.code }) { Text("USE CODE", color = Neon, fontWeight = FontWeight.Bold, fontSize = 11.sp) } }
-                    }
-                }
-            }
         } else if (session?.status == "playing" || session?.status == "results") {
-            MultiplayerMatchScreen(code = roomCode ?: "", user = user, session = session ?: RoomSession(user.uid, "waiting", 0, 0L, emptyList()), onLeave = { roomCode?.let { RoomStore.leave(it, user) }; roomCode = null; players = emptyList(); session = null })
+            MultiplayerMatchScreen(code = roomCode ?: "", user = user, players = players, session = session ?: RoomSession(user.uid, "waiting", 0, 0L, emptyList()), global = false, onLeave = { roomCode?.let { RoomStore.leave(it, user) }; roomCode = null; players = emptyList(); session = null })
         } else {
             Text("Room ready.", color = Ink, fontWeight = FontWeight.Black, fontSize = 34.sp, modifier = Modifier.padding(top = 22.dp))
             Text("Share this code with your friends.", color = Muted, modifier = Modifier.padding(top = 8.dp))
@@ -844,11 +900,13 @@ fun RoomScreen(onBack: () -> Unit, onAccount: () -> Unit) {
 }
 
 @Composable
-private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, session: RoomSession, onLeave: () -> Unit) {
+private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: List<RoomPlayer>, session: RoomSession, global: Boolean, onLeave: () -> Unit) {
     var typedAnswer by remember { mutableStateOf("") }
     var submitted by remember { mutableStateOf(false) }
     var score by remember { mutableIntStateOf(0) }
     var timeLeft by remember { mutableIntStateOf(30) }
+    var answerCount by remember { mutableIntStateOf(0) }
+    var advancing by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf("") }
     val isHost = session.hostUid == user.uid
     LaunchedEffect(session.questionIndex) { typedAnswer = ""; submitted = false; errorMessage = "" }
@@ -861,6 +919,26 @@ private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, session: Ro
                 delay(250)
             }
         }
+    }
+    DisposableEffect(session.questionIndex, session.status) {
+        val registration = if (session.status == "playing") RoomStore.listenAnswers(code, session.questionIndex) { answerCount = it } else null
+        onDispose { registration?.remove() }
+    }
+    LaunchedEffect(session.questionIndex, session.status, timeLeft, answerCount, players.size) {
+        val everyoneAnswered = players.isNotEmpty() && answerCount >= players.size
+        val timeExpired = session.status == "playing" && timeLeft == 0
+        if ((everyoneAnswered || timeExpired) && isHost && !advancing) {
+            advancing = true
+            RoomStore.advance(code, session.questionIndex, session.questions.size) { errorMessage = it ?: ""; advancing = false }
+        }
+    }
+    if (global && session.status == "paused") {
+        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+            Spacer(Modifier.height(34.dp)); Text("GLOBAL MIX PAUSED", color = Neon, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp)
+            Text("Waiting for players…", color = Ink, fontWeight = FontWeight.Black, fontSize = 32.sp, modifier = Modifier.padding(top = 14.dp))
+            Text("The game resumes as soon as someone joins.", color = Muted, modifier = Modifier.padding(top = 8.dp))
+        }
+        return
     }
     if (session.status == "results") {
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -884,7 +962,7 @@ private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, session: Ro
         Spacer(Modifier.height(12.dp)); NrgButton(text = if (submitted) "ANSWER SUBMITTED" else "SUBMIT ANSWER", enabled = !submitted && typedAnswer.isNotBlank() && timeLeft > 0, onClick = { val correct = typedAnswer.trim().equals(question.answer.trim(), ignoreCase = true); submitted = true; if (correct) score += 100; RoomStore.submitAnswer(code, user, session.questionIndex, typedAnswer.trim(), correct) { errorMessage = it ?: "" } }, modifier = Modifier.fillMaxWidth())
         Spacer(Modifier.height(14.dp)); LinearProgressIndicator(progress = { timeLeft / 30f }, modifier = Modifier.fillMaxWidth().height(8.dp).clip(CircleShape), color = if (timeLeft <= 5) Coral else Neon, trackColor = DarkPurple); Text("$timeLeft seconds remaining", color = if (timeLeft <= 5) Coral else Muted, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 8.dp))
         if (errorMessage.isNotBlank()) Text(errorMessage, color = Coral, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
-        Spacer(Modifier.height(22.dp)); if (isHost) NrgButton(text = if (session.questionIndex == session.questions.lastIndex) "FINISH MATCH" else "NEXT QUESTION", onClick = { RoomStore.advance(code, session.questionIndex, session.questions.size) { errorMessage = it ?: "" } }, modifier = Modifier.fillMaxWidth()) else Text("Waiting for the host to advance the round…", color = Muted, fontSize = 12.sp)
+        Spacer(Modifier.height(22.dp)); if (global) Text(if (answerCount >= players.size && players.isNotEmpty()) "Everyone answered — moving on…" else "The next question starts when everyone answers or time runs out.", color = Muted, fontSize = 12.sp) else if (isHost) NrgButton(text = if (session.questionIndex == session.questions.lastIndex) "FINISH MATCH" else "NEXT QUESTION", onClick = { RoomStore.advance(code, session.questionIndex, session.questions.size) { errorMessage = it ?: "" } }, modifier = Modifier.fillMaxWidth()) else Text("Waiting for the host to advance the round…", color = Muted, fontSize = 12.sp)
     }
 }
 
