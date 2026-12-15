@@ -31,6 +31,14 @@ exports.submitAnswer = onCall(async (request) => {
     throw new HttpsError("failed-precondition", "That question is no longer active.");
   }
 
+  const player = await roomRef.collection("players").doc(request.auth.uid).get();
+  if (!player.exists) throw new HttpsError("permission-denied", "You are not a player in this room.");
+
+  const startedAt = Number(roomData.startedAt || 0);
+  if (!startedAt || Date.now() - startedAt > 30000) {
+    throw new HttpsError("deadline-exceeded", "The answer window has closed.");
+  }
+
   const answerKey = await roomRef.collection("answerKeys").doc(String(questionIndex)).get();
   const correctAnswer = String(answerKey.data()?.answer || "").trim();
   if (!correctAnswer) throw new HttpsError("failed-precondition", "This question has no answer key.");
@@ -38,6 +46,9 @@ exports.submitAnswer = onCall(async (request) => {
   const correct = normalize(answer) === normalize(correctAnswer);
   const points = correct ? 100 : 0;
   const answerRef = roomRef.collection("answers").doc(`${request.auth.uid}_${questionIndex}`);
+  if ((await answerRef.get()).exists) {
+    throw new HttpsError("already-exists", "You already answered this question.");
+  }
   await answerRef.set({
     uid: request.auth.uid,
     questionIndex,
