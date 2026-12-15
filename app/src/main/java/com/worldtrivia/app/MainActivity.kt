@@ -1,5 +1,6 @@
 package com.worldtrivia.app
 
+import android.app.Activity
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.media.MediaPlayer
@@ -44,6 +45,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -54,6 +56,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -72,11 +75,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.SetOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -237,6 +245,43 @@ private object PrivacyStore {
     fun setShowBio(context: Context, enabled: Boolean) { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("show_bio", enabled).apply() }
 }
 
+private object ProfileCloudStore {
+    private val db = FirebaseFirestore.getInstance()
+
+    fun save(context: Context, user: FirebaseUser, avatar: String = ProfileStore.avatar(context)) {
+        val privacy = PrivacyStore.read(context)
+        val profile = mapOf(
+            "name" to ProfileStore.name(context),
+            "age" to ProfileStore.age(context),
+            "location" to ProfileStore.location(context),
+            "bio" to ProfileStore.bio(context),
+            "avatar" to avatar,
+            "publicProfile" to privacy.publicProfile,
+            "showAge" to privacy.showAge,
+            "showLocation" to privacy.showLocation,
+            "showBio" to privacy.showBio
+        )
+        db.collection("profiles").document(user.uid).set(profile, SetOptions.merge())
+    }
+
+    fun load(context: Context, user: FirebaseUser, onComplete: (String?) -> Unit) {
+        db.collection("profiles").document(user.uid).get().addOnSuccessListener { snapshot ->
+            if (!snapshot.exists()) {
+                onComplete(null)
+                return@addOnSuccessListener
+            }
+            ProfileStore.saveProfile(context, snapshot.getString("name") ?: ProfileStore.name(context), snapshot.getString("age") ?: "", snapshot.getString("location") ?: "", snapshot.getString("bio") ?: "")
+            val avatar = snapshot.getString("avatar") ?: ProfileStore.avatar(context)
+            ProfileStore.saveAvatar(context, avatar)
+            PrivacyStore.setPublicProfile(context, snapshot.getBoolean("publicProfile") ?: true)
+            PrivacyStore.setShowAge(context, snapshot.getBoolean("showAge") ?: false)
+            PrivacyStore.setShowLocation(context, snapshot.getBoolean("showLocation") ?: false)
+            PrivacyStore.setShowBio(context, snapshot.getBoolean("showBio") ?: false)
+            onComplete(avatar)
+        }.addOnFailureListener { onComplete(null) }
+    }
+}
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -246,6 +291,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun HighNRGTriviaApp() {
+    val activity = LocalContext.current as? Activity
     var appReady by remember { mutableStateOf(false) }
     var screen by remember { mutableStateOf("home") }
     var tab by remember { mutableStateOf("home") }
@@ -253,15 +299,18 @@ fun HighNRGTriviaApp() {
     var resultScore by remember { mutableIntStateOf(0) }
     var resultCorrect by remember { mutableIntStateOf(0) }
     var resultTotal by remember { mutableIntStateOf(0) }
+    var showExitDialog by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         delay(4000)
         appReady = true
     }
-    BackHandler(enabled = appReady && screen != "game" && (screen != "home" || tab != "home")) {
+    BackHandler(enabled = appReady && screen != "game") {
         if (screen != "home") {
             screen = "home"
-        } else {
+        } else if (tab != "home") {
             tab = "home"
+        } else {
+            showExitDialog = true
         }
     }
     Surface(modifier = Modifier.fillMaxSize(), color = Canvas) {
@@ -273,11 +322,22 @@ fun HighNRGTriviaApp() {
             "settings" -> SettingsScreen(onBack = { screen = "home" })
             "packs" -> PackStoreScreen(onBack = { screen = "home" })
             "avatar" -> AvatarScreen(onBack = { screen = "home" })
+            "auth" -> AuthScreen(onBack = { screen = "home" })
             else -> when (tab) {
                 "rankings" -> RankingsScreen(onTab = { tab = it })
-                "profile" -> ProfileScreen(onTab = { tab = it }, onSettings = { screen = "settings" }, onAvatar = { screen = "avatar" })
+                "profile" -> ProfileScreen(onTab = { tab = it }, onSettings = { screen = "settings" }, onAvatar = { screen = "avatar" }, onAccount = { screen = "auth" })
                 else -> HomeScreen(onPlay = { selectedPack = it; screen = "game" }, onTab = { tab = it }, onSettings = { screen = "settings" }, onPackStore = { screen = "packs" })
             }
+        }
+        if (showExitDialog) {
+            AlertDialog(
+                onDismissRequest = { showExitDialog = false },
+                title = { Text("Exit High NRG Trivia?", color = Ink, fontWeight = FontWeight.Black) },
+                text = { Text("Are you sure you want to leave the game?", color = Muted) },
+                confirmButton = { TextButton(onClick = { showExitDialog = false; activity?.finish() }) { Text("EXIT", color = Neon, fontWeight = FontWeight.Bold) } },
+                dismissButton = { TextButton(onClick = { showExitDialog = false }) { Text("STAY", color = Ink, fontWeight = FontWeight.Bold) } },
+                containerColor = Surface
+            )
         }
     }
 }
@@ -463,14 +523,28 @@ private fun PlayerAvatar(id: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun ProfileScreen(onTab: (String) -> Unit, onSettings: () -> Unit, onAvatar: () -> Unit) {
+fun ProfileScreen(onTab: (String) -> Unit, onSettings: () -> Unit, onAvatar: () -> Unit, onAccount: () -> Unit) {
     val context = LocalContext.current
     val stats = StatsStore.read(context)
     var playerName by remember { mutableStateOf(ProfileStore.name(context)) }
     var age by remember { mutableStateOf(ProfileStore.age(context)) }
     var location by remember { mutableStateOf(ProfileStore.location(context)) }
     var bio by remember { mutableStateOf(ProfileStore.bio(context)) }
-    val avatarId = ProfileStore.avatar(context)
+    var avatarId by remember { mutableStateOf(ProfileStore.avatar(context)) }
+    val accountUser = remember { FirebaseAuth.getInstance().currentUser }
+    LaunchedEffect(accountUser?.uid) {
+        accountUser?.let { user ->
+            ProfileCloudStore.load(context, user) { loadedAvatar ->
+                if (loadedAvatar != null) {
+                    playerName = ProfileStore.name(context)
+                    age = ProfileStore.age(context)
+                    location = ProfileStore.location(context)
+                    bio = ProfileStore.bio(context)
+                    avatarId = loadedAvatar
+                }
+            }
+        }
+    }
     Column(Modifier.fillMaxSize().padding(horizontal = 22.dp)) {
         Spacer(Modifier.height(32.dp)); Row(verticalAlignment = Alignment.CenterVertically) { Text("YOUR PROFILE", color = Neon, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp, modifier = Modifier.weight(1f)); Icon(Icons.Default.Settings, contentDescription = "Settings", tint = Muted, modifier = Modifier.size(22.dp).clickable { onSettings() }) }
         LazyColumn(contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp), modifier = Modifier.weight(1f)) {
@@ -482,12 +556,59 @@ fun ProfileScreen(onTab: (String) -> Unit, onSettings: () -> Unit, onAvatar: () 
                     OutlinedTextField(value = location, onValueChange = { location = it }, label = { Text("Location") }, singleLine = true, modifier = Modifier.weight(0.65f), colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Neon, unfocusedBorderColor = Muted, focusedLabelColor = Neon, cursorColor = Neon, focusedTextColor = Ink, unfocusedTextColor = Ink))
                 }
                 OutlinedTextField(value = bio, onValueChange = { bio = it.take(120) }, label = { Text("Short bio") }, placeholder = { Text("Tell players about you") }, minLines = 2, maxLines = 3, modifier = Modifier.fillMaxWidth().padding(top = 10.dp), colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Neon, unfocusedBorderColor = Muted, focusedLabelColor = Neon, cursorColor = Neon, focusedTextColor = Ink, unfocusedTextColor = Ink))
-                NrgButton(text = "SAVE PROFILE", onClick = { ProfileStore.saveProfile(context, playerName, age, location, bio) }, modifier = Modifier.fillMaxWidth().padding(top = 10.dp))
+                NrgButton(text = "SAVE PROFILE", onClick = { ProfileStore.saveProfile(context, playerName, age, location, bio); accountUser?.let { ProfileCloudStore.save(context, it, avatarId) } }, modifier = Modifier.fillMaxWidth().padding(top = 10.dp))
+                NrgButton(text = if (FirebaseAuth.getInstance().currentUser == null) "CREATE PLAYER ACCOUNT" else "MANAGE PLAYER ACCOUNT", onClick = onAccount, modifier = Modifier.fillMaxWidth().padding(top = 10.dp))
                 Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Purple), modifier = Modifier.fillMaxWidth().padding(top = 24.dp)) { Column(Modifier.padding(20.dp)) { Text("CURRENT STREAK", color = Neon, fontWeight = FontWeight.Bold, fontSize = 11.sp); Text("${stats.streak} games", color = Ink, fontWeight = FontWeight.Black, fontSize = 32.sp); Text("Keep playing to build your streak.", color = Muted); LinearProgressIndicator(progress = { (stats.streak.coerceAtMost(10) / 10f) }, modifier = Modifier.fillMaxWidth().padding(top = 14.dp).height(8.dp).clip(CircleShape), color = Neon, trackColor = DarkPurple) } }
                 Row(Modifier.fillMaxWidth().padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) { listOf(stats.points.toString() to "Total points", (if (stats.answered == 0) 0 else stats.correct * 100 / stats.answered).toString() + "%" to "Accuracy").forEach { (value, label) -> Card(Modifier.weight(1f), shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Surface)) { Column(Modifier.padding(16.dp)) { Text(value, color = Neon, fontWeight = FontWeight.Black, fontSize = 22.sp); Text(label, color = Muted, fontSize = 11.sp) } } } }
             }
         }
         BottomNav(selected = "profile", onTab = onTab); Spacer(Modifier.height(18.dp))
+    }
+}
+
+@Composable
+fun AuthScreen(onBack: () -> Unit) {
+    val auth = remember { FirebaseAuth.getInstance() }
+    var isSignUp by remember { mutableStateOf(true) }
+    var email by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+    var errorMessage by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    val currentUser = auth.currentUser
+
+    Column(Modifier.fillMaxSize().padding(horizontal = 22.dp)) {
+        Spacer(Modifier.height(32.dp)); Row(verticalAlignment = Alignment.CenterVertically) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Ink, modifier = Modifier.size(24.dp).clickable { onBack() }); Spacer(Modifier.width(14.dp)); Text("PLAYER ACCOUNT", color = Neon, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp) }
+        if (currentUser != null) {
+            Text("Account connected.", color = Ink, fontWeight = FontWeight.Black, fontSize = 34.sp, lineHeight = 38.sp, modifier = Modifier.padding(top = 22.dp))
+            Text(currentUser.email ?: "Signed-in player", color = Neon, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 12.dp))
+            Text("Your account identity is ready for cloud profiles and global rankings.", color = Muted, modifier = Modifier.padding(top = 8.dp))
+            Spacer(Modifier.height(24.dp)); NrgButton(text = "SIGN OUT", onClick = { auth.signOut(); onBack() }, modifier = Modifier.fillMaxWidth())
+        } else {
+            Text(if (isSignUp) "Create your account." else "Welcome back.", color = Ink, fontWeight = FontWeight.Black, fontSize = 34.sp, lineHeight = 38.sp, modifier = Modifier.padding(top = 22.dp))
+            Text(if (isSignUp) "Save your player identity across devices." else "Sign in to continue your High NRG journey.", color = Muted, modifier = Modifier.padding(top = 8.dp))
+            OutlinedTextField(value = email, onValueChange = { email = it; errorMessage = "" }, label = { Text("Email") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 24.dp), colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Neon, unfocusedBorderColor = Muted, focusedLabelColor = Neon, cursorColor = Neon, focusedTextColor = Ink, unfocusedTextColor = Ink))
+            OutlinedTextField(value = password, onValueChange = { password = it; errorMessage = "" }, label = { Text("Password") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth().padding(top = 10.dp), colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Neon, unfocusedBorderColor = Muted, focusedLabelColor = Neon, cursorColor = Neon, focusedTextColor = Ink, unfocusedTextColor = Ink))
+            if (isSignUp) OutlinedTextField(value = confirmPassword, onValueChange = { confirmPassword = it; errorMessage = "" }, label = { Text("Confirm password") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth().padding(top = 10.dp), colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Neon, unfocusedBorderColor = Muted, focusedLabelColor = Neon, cursorColor = Neon, focusedTextColor = Ink, unfocusedTextColor = Ink))
+            if (errorMessage.isNotBlank()) Text(errorMessage, color = Coral, fontWeight = FontWeight.Bold, fontSize = 12.sp, modifier = Modifier.padding(top = 12.dp))
+            Spacer(Modifier.height(14.dp)); NrgButton(text = if (busy) "PLEASE WAIT…" else if (isSignUp) "CREATE ACCOUNT" else "SIGN IN", enabled = !busy, onClick = {
+                when {
+                    !email.contains("@") -> errorMessage = "Enter a valid email address."
+                    password.length < 6 -> errorMessage = "Password must be at least 6 characters."
+                    isSignUp && password != confirmPassword -> errorMessage = "Passwords do not match."
+                    else -> {
+                        busy = true
+                        val task = if (isSignUp) auth.createUserWithEmailAndPassword(email.trim(), password) else auth.signInWithEmailAndPassword(email.trim(), password)
+                        task.addOnCompleteListener { result ->
+                            busy = false
+                            if (result.isSuccessful) onBack() else errorMessage = result.exception?.localizedMessage ?: "Account action failed."
+                        }
+                    }
+                }
+            }, modifier = Modifier.fillMaxWidth())
+            TextButton(onClick = { isSignUp = !isSignUp; errorMessage = "" }, modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp)) { Text(if (isSignUp) "Already have an account? Sign in" else "Need an account? Create one", color = Neon, fontWeight = FontWeight.Bold) }
+        }
+        Spacer(Modifier.weight(1f)); Text("Accounts are protected by Firebase Authentication.", color = Muted, fontSize = 12.sp); Spacer(Modifier.height(24.dp))
     }
 }
 
@@ -499,6 +620,7 @@ fun AvatarScreen(onBack: () -> Unit) {
         if (uri != null) {
             runCatching { context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
             ProfileStore.saveAvatar(context, "uri:$uri")
+            FirebaseAuth.getInstance().currentUser?.let { ProfileCloudStore.save(context, it, "uri:$uri") }
             onBack()
         }
     }
@@ -511,7 +633,7 @@ fun AvatarScreen(onBack: () -> Unit) {
                 Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.fillMaxWidth()) {
                     row.forEach { id ->
                         val active = selected == id
-                        Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = if (active) Purple else Surface), modifier = Modifier.weight(1f).clickable { selected = id; ProfileStore.saveAvatar(context, id) }) {
+                        Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = if (active) Purple else Surface), modifier = Modifier.weight(1f).clickable { selected = id; ProfileStore.saveAvatar(context, id); FirebaseAuth.getInstance().currentUser?.let { ProfileCloudStore.save(context, it, id) } }) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(14.dp)) { PlayerAvatar(id, Modifier.size(112.dp).clip(CircleShape).border(if (active) 3.dp else 1.dp, if (active) Neon else DarkPurple, CircleShape)); Text(if (id == "avatar_neon_runner") "Neon Runner" else if (id == "avatar_neon_glasses") "Neon Vision" else if (id == "avatar_robot") "Trivia Bot" else if (id == "avatar_fox") "NRG Fox" else if (id == "avatar_25") "T. Rex" else if (id == "avatar_26") "Triceratops" else if (id == "avatar_27") "Raptor" else "NRG Avatar ${id.removePrefix("avatar_")}", color = if (active) Neon else Ink, fontWeight = FontWeight.Bold, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp)) }
                         }
                     }
