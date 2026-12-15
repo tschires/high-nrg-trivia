@@ -341,23 +341,23 @@ fun HomeScreen(onPlay: (String) -> Unit, onTab: (String) -> Unit, onSettings: ()
                 Icon(Icons.Default.Settings, contentDescription = "Settings", tint = Muted, modifier = Modifier.size(22.dp).clickable { onSettings() })
             }
             Spacer(Modifier.height(34.dp))
-            Text("Think fast.\nPlay worldwide.", fontWeight = FontWeight.ExtraBold, fontSize = 38.sp, lineHeight = 42.sp, color = Ink)
+            Text("Think fast.\nGo worldwide soon.", fontWeight = FontWeight.ExtraBold, fontSize = 38.sp, lineHeight = 42.sp, color = Ink)
             Spacer(Modifier.height(12.dp))
-            Text("A live trivia arena for curious people everywhere.", color = Muted, fontSize = 16.sp)
+            Text("Local quick matches now. Global multiplayer is coming soon.", color = Muted, fontSize = 16.sp)
             Spacer(Modifier.height(26.dp))
-            NrgButton(text = "PLAY A QUICK MATCH  →", onClick = { onPlay(selectedPack) }, modifier = Modifier.fillMaxWidth())
+            NrgButton(text = "PLAY LOCAL MATCH  →", onClick = { onPlay(selectedPack) }, modifier = Modifier.fillMaxWidth())
             Spacer(Modifier.height(28.dp))
-            Text("HAPPENING NOW", fontWeight = FontWeight.Bold, color = Muted, fontSize = 12.sp, letterSpacing = 1.4.sp)
+            Text("GLOBAL MULTIPLAYER", fontWeight = FontWeight.Bold, color = Muted, fontSize = 12.sp, letterSpacing = 1.4.sp)
             Spacer(Modifier.height(10.dp))
             Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Purple), modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(20.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Default.Groups, contentDescription = null, tint = Neon)
                         Spacer(Modifier.width(8.dp)); Text("GLOBAL MIX", color = Neon, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                        Spacer(Modifier.weight(1f)); Text("LIVE", color = Neon, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Spacer(Modifier.weight(1f)); Text("COMING SOON", color = Neon, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     }
-                    Spacer(Modifier.height(12.dp)); Text("The whole world is playing", color = Ink, fontWeight = FontWeight.Bold, fontSize = 20.sp)
-                    Spacer(Modifier.height(5.dp)); Text("1,284 players · starts in 00:42", color = Muted)
+                    Spacer(Modifier.height(12.dp)); Text("Play with everyone around the world", color = Ink, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                    Spacer(Modifier.height(5.dp)); Text("Online rooms, live matches, and global rankings are on the way.", color = Muted)
                 }
             }
             Spacer(Modifier.height(28.dp)); Text("CHOOSE YOUR PACK", fontWeight = FontWeight.Bold, color = Muted, fontSize = 12.sp, letterSpacing = 1.4.sp)
@@ -417,7 +417,7 @@ fun RankingsScreen(onTab: (String) -> Unit) {
     Column(Modifier.fillMaxSize().padding(horizontal = 22.dp)) {
         Spacer(Modifier.height(32.dp)); Text("GLOBAL RANKINGS", color = Neon, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp)
         Text("Top players\nthis week.", color = Ink, fontWeight = FontWeight.ExtraBold, fontSize = 36.sp, lineHeight = 40.sp)
-        Spacer(Modifier.height(18.dp)); Text("See who is climbing the world leaderboard.", color = Muted)
+        Spacer(Modifier.height(18.dp)); Text("Preview rankings now. Live global rankings are coming soon.", color = Muted)
         Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Purple), modifier = Modifier.fillMaxWidth().padding(top = 24.dp)) {
             Row(Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text("YOUR POSITION", color = Neon, fontWeight = FontWeight.Bold, fontSize = 11.sp); Text("#842", color = Ink, fontWeight = FontWeight.Black, fontSize = 32.sp) }; Text("↑ 38 spots", color = Neon, fontWeight = FontWeight.Bold) }
         }
