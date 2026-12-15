@@ -426,9 +426,6 @@ private object RoomStore {
                 updates["hostUid"] = user.uid
                 updates["status"] = "playing"; updates["startedAt"] = System.currentTimeMillis()
                 if (room.getString("status") == "results") { updates["questionIndex"] = 0; updates["questions"] = packed }
-            } else if (room.getString("status") == "paused" || room.getString("status") == "results") {
-                updates["status"] = "playing"; updates["startedAt"] = System.currentTimeMillis()
-                if (room.getString("status") == "results") { updates["questionIndex"] = 0; updates["questions"] = packed }
             }
             val write = if (!room.exists()) roomRef.set(updates) else if (updates.isEmpty()) com.google.android.gms.tasks.Tasks.forResult(null) else roomRef.update(updates)
             write.addOnSuccessListener {
@@ -977,7 +974,9 @@ private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: Li
         }
     }
     LaunchedEffect(session.status) {
-        if (session.status == "results" && global) {
+        if (session.status == "results") {
+            // Private rooms are online matches too, so their points count toward
+            // the player's online/overall score just like Global Mix.
             StatsStore.record(context, score, score / 100, session.questions.size, "global")
             FirebaseAuth.getInstance().currentUser?.let { ProfileCloudStore.save(context, it) }
         }
