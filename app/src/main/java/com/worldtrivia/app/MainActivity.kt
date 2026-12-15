@@ -448,14 +448,18 @@ private object RoomStore {
                 updates["status"] = "playing"; updates["startedAt"] = System.currentTimeMillis()
                 if (room.getString("status") == "results") { updates["questionIndex"] = 0; updates["questions"] = packed; resetQuestions = true }
             }
-            val batch = db.batch()
-            if (!room.exists()) batch.set(roomRef, updates) else if (updates.isNotEmpty()) batch.update(roomRef, updates)
-            if (resetQuestions) questions.forEachIndexed { index, question -> batch.set(roomRef.collection("answerKeys").document(index.toString()), mapOf("answer" to question.answers[question.correct])) }
-            val write = if (!room.exists() || updates.isNotEmpty() || resetQuestions) batch.commit() else com.google.android.gms.tasks.Tasks.forResult(null)
-            write.addOnSuccessListener {
-                roomRef.collection("players").document(user.uid).set(mapOf("name" to name, "avatar" to if (avatar.startsWith("uri:")) "avatar_neon_runner" else avatar))
-                    .addOnSuccessListener { onComplete(code, null) }
-                    .addOnFailureListener { onComplete(null, it.localizedMessage ?: "Could not join Global Mix.") }
+            val roomWrite = if (!room.exists()) roomRef.set(updates) else if (updates.isNotEmpty()) roomRef.update(updates) else com.google.android.gms.tasks.Tasks.forResult(null)
+            roomWrite.addOnSuccessListener {
+                val keyWrite = if (resetQuestions) {
+                    val keyBatch = db.batch()
+                    questions.forEachIndexed { index, question -> keyBatch.set(roomRef.collection("answerKeys").document(index.toString()), mapOf("answer" to question.answers[question.correct])) }
+                    keyBatch.commit()
+                } else com.google.android.gms.tasks.Tasks.forResult(null)
+                keyWrite.addOnSuccessListener {
+                    roomRef.collection("players").document(user.uid).set(mapOf("name" to name, "avatar" to if (avatar.startsWith("uri:")) "avatar_neon_runner" else avatar))
+                        .addOnSuccessListener { onComplete(code, null) }
+                        .addOnFailureListener { onComplete(null, it.localizedMessage ?: "Could not join Global Mix.") }
+                }.addOnFailureListener { onComplete(null, it.localizedMessage ?: "Could not save the Global Mix answer key.") }
             }.addOnFailureListener { onComplete(null, it.localizedMessage ?: "Could not join Global Mix.") }
         }.addOnFailureListener { onComplete(null, it.localizedMessage ?: "Could not check Global Mix.") }
     }
