@@ -9,4 +9,5 @@ captures/
 *.apk
 *.aab
 functions/node_modules/
+firebase-debug.log
 
