@@ -1,7 +1,7 @@
 {
   "name": "high-nrg-trivia-functions",
   "description": "High NRG Trivia secure scoring functions",
-  "engines": { "node": "20" },
+  "engines": { "node": "22" },
   "main": "index.js",
   "private": true,
   "dependencies": {
