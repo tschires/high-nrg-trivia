@@ -7,6 +7,7 @@ const db = getFirestore();
 const MAX_GLOBAL_PLAYERS = 25;
 const GLOBAL_MATCH_QUESTIONS = 100;
 const LEGACY_GLOBAL_MATCH_QUESTIONS = 5;
+const PLAYER_TIMEOUT_MS = 90_000;
 
 function normalize(value) {
   return String(value || "")
@@ -14,6 +15,26 @@ function normalize(value) {
     .toLowerCase()
     .replace(/\s+/g, " ")
     .replace(/^the /, "");
+}
+
+async function pruneStaleGlobalPlayers(roomRef, roomData) {
+  const playerSnapshot = await roomRef.collection("players").get();
+  const now = Date.now();
+  const stale = playerSnapshot.docs.filter((doc) => {
+    const lastSeen = Number(doc.get("lastSeenAt") || 0);
+    return !lastSeen || now - lastSeen >= PLAYER_TIMEOUT_MS;
+  });
+  if (!stale.length) return;
+  const batch = db.batch();
+  stale.forEach((doc) => batch.delete(doc.ref));
+  const active = playerSnapshot.docs.filter((doc) => !stale.includes(doc));
+  const nextHost = active[0]?.id || "";
+  batch.update(roomRef, {
+    playerCount: active.length,
+    status: active.length ? roomData.status : "paused",
+    hostUid: nextHost,
+  });
+  await batch.commit();
 }
 
 exports.submitAnswer = onCall(async (request) => {
@@ -109,6 +130,7 @@ exports.joinGlobalMix = onCall(async (request) => {
     + (questionCount === GLOBAL_MATCH_QUESTIONS && room.status === "playing" ? 1 : 0);
 
   const rooms = await db.collection("rooms").where("visibility", "==", "global").get();
+  await Promise.all(rooms.docs.map((room) => pruneStaleGlobalPlayers(room.ref, room.data())));
   const candidates = rooms.docs
     .filter((doc) => canJoin(doc.data()) && firstQuestionForJoin(doc.data()) < questionCount)
     .sort((a, b) => Number(a.data().roomNumber || 0) - Number(b.data().roomNumber || 0));
@@ -181,17 +203,11 @@ exports.leaveGlobalMix = onCall(async (request) => {
   const playerRef = roomRef.collection("players").doc(request.auth.uid);
   const room = await roomRef.get();
   if (!room.exists) return { ok: true };
-  const wasHost = room.data().hostUid === request.auth.uid;
-  const currentCount = Number(room.data().playerCount || 1);
+  await pruneStaleGlobalPlayers(roomRef, room.data());
   await playerRef.delete();
-  const remaining = await roomRef.collection("players").limit(1).get();
-  if (remaining.empty) {
-    await roomRef.update({ playerCount: 0, status: "paused", hostUid: "" });
-  } else {
-    const nextHost = remaining.docs[0].id;
-    const updates = { playerCount: Math.max(1, currentCount - 1) };
-    if (wasHost) updates.hostUid = nextHost;
-    await roomRef.update(updates);
-  }
+  const remaining = await roomRef.collection("players").get();
+  await roomRef.update(remaining.empty
+    ? { playerCount: 0, status: "paused", hostUid: "" }
+    : { playerCount: remaining.size, status: "playing", hostUid: remaining.docs[0].id });
   return { ok: true };
 });
