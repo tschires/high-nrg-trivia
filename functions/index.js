@@ -55,6 +55,43 @@ exports.acceptFriendRequest = onCall(async (request) => {
   return { ok: true };
 });
 
+exports.searchPublicProfiles = onCall(async (request) => {
+  if (!request.auth) throw new HttpsError("unauthenticated", "Sign in to search players.");
+  const name = String(request.data?.name || "").trim();
+  if (!name) return { players: [] };
+  const snapshot = await db.collection("profiles").where("name", "==", name).limit(10).get();
+  return {
+    players: snapshot.docs
+      .filter((doc) => doc.get("publicProfile") !== false)
+      .map((doc) => ({
+        uid: doc.id,
+        name: String(doc.get("name") || "Player"),
+        avatar: String(doc.get("avatar") || "avatar_neon_runner"),
+      })),
+  };
+});
+
+exports.getPublicProfile = onCall(async (request) => {
+  if (!request.auth) throw new HttpsError("unauthenticated", "Sign in to view profiles.");
+  const uid = String(request.data?.uid || "");
+  if (!uid) throw new HttpsError("invalid-argument", "A player is required.");
+  const profile = await db.collection("profiles").doc(uid).get();
+  if (!profile.exists || profile.get("publicProfile") === false) {
+    throw new HttpsError("not-found", "This profile is unavailable.");
+  }
+  const data = profile.data() || {};
+  return {
+    uid,
+    name: String(data.name || "Player"),
+    avatar: String(data.avatar || "avatar_neon_runner"),
+    age: data.showAge ? String(data.age || "") : "",
+    location: data.showLocation ? String(data.location || "") : "",
+    bio: data.showBio ? String(data.bio || "") : "",
+    points: Number(data.points || 0),
+    level: Number(data.level || 1),
+  };
+});
+
 function normalize(value) {
   return String(value || "")
     .trim()

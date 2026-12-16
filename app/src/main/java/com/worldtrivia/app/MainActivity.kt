@@ -480,8 +480,16 @@ private object ProfileCloudStore {
 private object FriendsStore {
     private val db = FirebaseFirestore.getInstance()
     fun search(name: String, onComplete: (List<FriendProfile>) -> Unit) {
-        db.collection("leaderboards").whereEqualTo("publicProfile", true).whereEqualTo("name", name.trim()).limit(10).get()
-            .addOnSuccessListener { snapshot -> onComplete(snapshot.documents.map { FriendProfile(it.id, it.getString("name") ?: "Player", it.getString("avatar") ?: "avatar_neon_runner") }) }
+        FirebaseFunctions.getInstance().getHttpsCallable("searchPublicProfiles")
+            .call(mapOf("name" to name.trim()))
+            .addOnSuccessListener { result ->
+                val data = result.data as? Map<*, *>
+                val players = data?.get("players") as? List<*> ?: emptyList<Any>()
+                onComplete(players.mapNotNull { raw ->
+                    val player = raw as? Map<*, *> ?: return@mapNotNull null
+                    FriendProfile(player["uid"]?.toString() ?: return@mapNotNull null, player["name"]?.toString() ?: "Player", player["avatar"]?.toString() ?: "avatar_neon_runner")
+                })
+            }
             .addOnFailureListener { onComplete(emptyList()) }
     }
     fun loadFriends(user: FirebaseUser, onComplete: (List<FriendProfile>) -> Unit) {
@@ -504,9 +512,11 @@ private object FriendsStore {
             .addOnSuccessListener { onComplete(null) }.addOnFailureListener { onComplete(it.localizedMessage ?: "Could not send request.") }
     }
     fun loadPublicProfile(uid: String, onComplete: (PublicProfile?) -> Unit) {
-        db.collection("publicProfiles").document(uid).get()
-            .addOnSuccessListener { doc ->
-                onComplete(if (doc.exists() && doc.getBoolean("publicProfile") != false) PublicProfile(uid, doc.getString("name") ?: "Player", doc.getString("avatar") ?: "avatar_neon_runner", doc.getString("age") ?: "", doc.getString("location") ?: "", doc.getString("bio") ?: "", doc.getLong("points")?.toInt() ?: 0, doc.getLong("level")?.toInt() ?: 1) else null)
+        FirebaseFunctions.getInstance().getHttpsCallable("getPublicProfile")
+            .call(mapOf("uid" to uid))
+            .addOnSuccessListener { result ->
+                val data = result.data as? Map<*, *>
+                onComplete(data?.let { PublicProfile(uid, it["name"]?.toString() ?: "Player", it["avatar"]?.toString() ?: "avatar_neon_runner", it["age"]?.toString() ?: "", it["location"]?.toString() ?: "", it["bio"]?.toString() ?: "", (it["points"] as? Number)?.toInt() ?: 0, (it["level"] as? Number)?.toInt() ?: 1) })
             }
             .addOnFailureListener { onComplete(null) }
     }
