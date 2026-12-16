@@ -5,6 +5,8 @@ const { getFirestore, FieldValue } = require("firebase-admin/firestore");
 initializeApp();
 const db = getFirestore();
 const MAX_GLOBAL_PLAYERS = 25;
+const GLOBAL_MATCH_QUESTIONS = 100;
+const LEGACY_GLOBAL_MATCH_QUESTIONS = 5;
 
 function normalize(value) {
   return String(value || "")
@@ -34,6 +36,9 @@ exports.submitAnswer = onCall(async (request) => {
 
   const player = await roomRef.collection("players").doc(request.auth.uid).get();
   if (!player.exists) throw new HttpsError("permission-denied", "You are not a player in this room.");
+  if (roomData.visibility === "global" && questionIndex < (player.get("firstQuestionIndex") ?? 0)) {
+    throw new HttpsError("failed-precondition", "You can answer starting with the next question.");
+  }
 
   const startedAt = Number(roomData.startedAt || 0);
   if (!startedAt || Date.now() - startedAt > 30000) {
@@ -68,39 +73,56 @@ exports.joinGlobalMix = onCall(async (request) => {
   const name = String(request.data?.name || "Player").slice(0, 40);
   const avatar = String(request.data?.avatar || "avatar_neon_runner").slice(0, 80);
   const questions = Array.isArray(request.data?.questions) ? request.data.questions : [];
-  if (!questions.length) throw new HttpsError("invalid-argument", "Questions are required.");
+  const questionCount = questions.length;
+  if (![GLOBAL_MATCH_QUESTIONS, LEGACY_GLOBAL_MATCH_QUESTIONS].includes(questionCount)) {
+    throw new HttpsError("invalid-argument", "Global Mix requires 100 questions (5 for older apps).");
+  }
+  const canJoin = (room) => ["playing", "paused"].includes(room?.status)
+    && room.questions?.length === questionCount;
+  const firstQuestionForJoin = (room) => Number(room.questionIndex || 0)
+    + (questionCount === GLOBAL_MATCH_QUESTIONS && room.status === "playing" ? 1 : 0);
 
   const rooms = await db.collection("rooms").where("visibility", "==", "global").get();
-  // Reconnect returning players to their existing room before assigning a new slot.
-  for (const room of rooms.docs) {
-    const existingPlayer = await room.ref.collection("players").doc(uid).get();
-    if (existingPlayer.exists && ["playing", "paused"].includes(room.data().status)) {
-      return { roomId: room.id, maxPlayers: MAX_GLOBAL_PLAYERS, reconnected: true };
-    }
-  }
   const candidates = rooms.docs
-    .filter((doc) => ["playing", "paused"].includes(doc.data().status) && Number(doc.data().playerCount || 0) < MAX_GLOBAL_PLAYERS)
+    .filter((doc) => canJoin(doc.data()) && firstQuestionForJoin(doc.data()) < questionCount)
     .sort((a, b) => Number(a.data().roomNumber || 0) - Number(b.data().roomNumber || 0));
 
+  // Prefer the player's previous room, including when their slot makes it full.
+  const previousRooms = [];
+  const otherRooms = [];
   for (const room of candidates) {
+    const player = await room.ref.collection("players").doc(uid).get();
+    if (player.exists) previousRooms.push(room);
+    else if (Number(room.data().playerCount || 0) < MAX_GLOBAL_PLAYERS) otherRooms.push(room);
+  }
+
+  for (const room of [...previousRooms, ...otherRooms]) {
     const roomRef = room.ref;
     const playerRef = roomRef.collection("players").doc(uid);
-    let joined = false;
-    await db.runTransaction(async (tx) => {
+    const firstQuestionIndex = await db.runTransaction(async (tx) => {
       const currentRoom = await tx.get(roomRef);
       const currentPlayer = await tx.get(playerRef);
-      if (!currentRoom.exists || currentPlayer.exists) { joined = true; return; }
-      const data = currentRoom.data() || {};
+      const data = currentRoom.data();
+      if (!canJoin(data)) return null;
+      const firstQuestion = firstQuestionForJoin(data);
+      if (firstQuestion >= questionCount) return null;
+      if (currentPlayer.exists) {
+        tx.update(playerRef, { lastSeenAt: Date.now(), firstQuestionIndex: firstQuestion });
+        if (data.status === "paused") {
+          tx.update(roomRef, { status: "playing", hostUid: uid, startedAt: Date.now() });
+        }
+        return firstQuestion;
+      }
       const count = Number(data.playerCount || 0);
-      if (count >= MAX_GLOBAL_PLAYERS) return;
+      if (count >= MAX_GLOBAL_PLAYERS) return null;
       const updates = { playerCount: count + 1, status: "playing" };
       if (!data.hostUid) { updates.hostUid = uid; updates.startedAt = Date.now(); }
       tx.update(roomRef, updates);
-      joined = true;
+      tx.set(playerRef, { name, avatar, lastSeenAt: Date.now(), firstQuestionIndex: firstQuestion });
+      return firstQuestion;
     });
-    if (joined) {
-      await playerRef.set({ name, avatar });
-      return { roomId: room.id, maxPlayers: MAX_GLOBAL_PLAYERS };
+    if (firstQuestionIndex !== null) {
+      return { roomId: room.id, maxPlayers: MAX_GLOBAL_PLAYERS, firstQuestionIndex };
     }
   }
 
@@ -108,12 +130,12 @@ exports.joinGlobalMix = onCall(async (request) => {
   const roomId = `GLOBAL-MIX-${nextNumber}`;
   const roomRef = db.collection("rooms").doc(roomId);
   const packed = questions.map((question) => ({ category: String(question.category || "General"), text: String(question.text || ""), source: String(question.source || "High NRG Trivia") }));
-  await roomRef.create({ hostUid: uid, status: "playing", visibility: "global", roomNumber: nextNumber, playerCount: 1, questionIndex: 0, startedAt: Date.now(), questions: packed, createdAt: FieldValue.serverTimestamp() });
-  const keyBatch = db.batch();
-  questions.forEach((question, index) => keyBatch.set(roomRef.collection("answerKeys").doc(String(index)), { answer: String(question.answer || "") }));
-  await keyBatch.commit();
-  await roomRef.collection("players").doc(uid).set({ name, avatar });
-  return { roomId, maxPlayers: MAX_GLOBAL_PLAYERS };
+  const batch = db.batch();
+  batch.create(roomRef, { hostUid: uid, status: "playing", visibility: "global", roomNumber: nextNumber, playerCount: 1, questionIndex: 0, startedAt: Date.now(), questions: packed, createdAt: FieldValue.serverTimestamp() });
+  questions.forEach((question, index) => batch.set(roomRef.collection("answerKeys").doc(String(index)), { answer: String(question.answer || "") }));
+  batch.set(roomRef.collection("players").doc(uid), { name, avatar, lastSeenAt: Date.now(), firstQuestionIndex: 0 });
+  await batch.commit();
+  return { roomId, maxPlayers: MAX_GLOBAL_PLAYERS, firstQuestionIndex: 0 };
 });
 
 exports.leaveGlobalMix = onCall(async (request) => {

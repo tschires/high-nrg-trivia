@@ -133,7 +133,8 @@ private fun achievements(stats: PlayerStats): List<Achievement> = listOf(
     Achievement("STREAK RUNNER", "Build a 5-game streak", stats.streak >= 5),
     Achievement("GLOBAL ENERGY", "Earn 500 online points", stats.globalPoints >= 500)
 )
-private data class RoomPlayer(val uid: String, val name: String, val avatar: String)
+private data class RoomPlayer(val uid: String, val name: String, val avatar: String, val firstQuestionIndex: Int)
+private data class GlobalRoomEntry(val code: String, val firstQuestionIndex: Int)
 private data class PublicRoom(val code: String, val playerCount: Int)
 private data class MultiplayerQuestion(val category: String, val text: String, val answer: String, val source: String)
 private data class RoomSession(val hostUid: String, val status: String, val questionIndex: Int, val startedAt: Long, val questions: List<MultiplayerQuestion>)
@@ -153,7 +154,7 @@ private object Feedback {
 }
 
 private object QuestionBank {
-    fun load(context: Context, pack: String): List<Question> {
+    fun load(context: Context, pack: String, limit: Int = 5): List<Question> {
         val json = context.assets.open("packs/$pack.json").bufferedReader().use { it.readText() }
         val source = JSONArray(json)
         val raw = buildList {
@@ -168,7 +169,7 @@ private object QuestionBank {
         }
         val answerPool = raw.map { it.answer }.distinct()
         val random = kotlin.random.Random(System.nanoTime())
-        return raw.shuffled().take(5).mapNotNull { item ->
+        return raw.shuffled().distinctBy { it.text.lowercase() }.take(limit).mapNotNull { item ->
             val answer = item.answer
             val distractors = buildList {
                 while (size < 3) {
@@ -514,12 +515,16 @@ private object RoomStore {
             val now = System.currentTimeMillis()
             onPlayers(snapshot?.documents?.mapNotNull { doc ->
                 val lastSeen = doc.getLong("lastSeenAt")
-                if (doc.id == currentUid || (lastSeen != null && now - lastSeen < 90_000L)) RoomPlayer(doc.id, doc.getString("name") ?: "Player", doc.getString("avatar") ?: "avatar_neon_runner") else null
+                if (doc.id == currentUid || (lastSeen != null && now - lastSeen < 90_000L)) {
+                    RoomPlayer(doc.id, doc.getString("name") ?: "Player",
+                        doc.getString("avatar") ?: "avatar_neon_runner", doc.getLong("firstQuestionIndex")?.toInt() ?: 0)
+                } else null
             } ?: emptyList())
         }
 
-    fun listenSession(code: String, onSession: (RoomSession?) -> Unit): com.google.firebase.firestore.ListenerRegistration =
-        db.collection("rooms").document(code).addSnapshotListener { snapshot, _ ->
+    fun listenSession(code: String, serverOnly: Boolean = false, onSession: (RoomSession?) -> Unit): com.google.firebase.firestore.ListenerRegistration =
+        db.collection("rooms").document(code).addSnapshotListener(com.google.firebase.firestore.MetadataChanges.INCLUDE) { snapshot, _ ->
+            if (serverOnly && snapshot != null && (snapshot.metadata.isFromCache || snapshot.metadata.hasPendingWrites())) return@addSnapshotListener
             if (snapshot == null || !snapshot.exists()) {
                 onSession(null)
             } else {
@@ -530,9 +535,9 @@ private object RoomStore {
             }
         }
 
-    fun listenAnswers(code: String, questionIndex: Int, onCount: (Int) -> Unit): com.google.firebase.firestore.ListenerRegistration =
+    fun listenAnswers(code: String, questionIndex: Int, onAnswers: (Set<String>) -> Unit): com.google.firebase.firestore.ListenerRegistration =
         db.collection("rooms").document(code).collection("answers").whereEqualTo("questionIndex", questionIndex).addSnapshotListener { snapshot, _ ->
-            onCount(snapshot?.size() ?: 0)
+            onAnswers(snapshot?.documents?.mapNotNull { it.getString("uid") }?.toSet().orEmpty())
         }
 
     fun start(code: String, user: FirebaseUser, questions: List<Question>, onComplete: (String?) -> Unit) {
@@ -578,13 +583,19 @@ private object RoomStore {
             .addOnFailureListener { onComplete(false, 0, "", it.localizedMessage ?: "Could not submit answer.") }
     }
 
-    fun joinGlobal(user: FirebaseUser, name: String, avatar: String, questions: List<Question>, onComplete: (String?, String?) -> Unit) {
+    fun joinGlobal(name: String, avatar: String, questions: List<Question>, onComplete: (GlobalRoomEntry?, String?) -> Unit) {
         val packed = questions.map { mapOf("category" to it.category, "text" to it.text, "answer" to it.answers[it.correct], "source" to it.source) }
         FirebaseFunctions.getInstance().getHttpsCallable("joinGlobalMix")
             .call(mapOf("name" to name, "avatar" to if (avatar.startsWith("uri:")) "avatar_neon_runner" else avatar, "questions" to packed))
             .addOnSuccessListener { result ->
-                val roomId = (result.data as? Map<*, *>)?.get("roomId")?.toString()
-                if (roomId.isNullOrBlank()) onComplete(null, "Could not find a Global Mix room.") else onComplete(roomId, null)
+                val data = result.data as? Map<*, *>
+                val roomId = data?.get("roomId") as? String
+                val firstQuestion = (data?.get("firstQuestionIndex") as? Number)?.toInt()
+                if (roomId.isNullOrBlank() || firstQuestion == null) {
+                    onComplete(null, "Could not confirm your Global Mix starting question.")
+                } else {
+                    onComplete(GlobalRoomEntry(roomId, firstQuestion), null)
+                }
             }
             .addOnFailureListener { onComplete(null, it.localizedMessage ?: "Could not join Global Mix.") }
     }
@@ -1127,20 +1138,21 @@ private fun GlobalMixScreen(onBack: () -> Unit, onProfile: (String) -> Unit) {
     val user = FirebaseAuth.getInstance().currentUser
     var players by remember { mutableStateOf<List<RoomPlayer>>(emptyList()) }
     var session by remember { mutableStateOf<RoomSession?>(null) }
-    var roomCode by remember { mutableStateOf<String?>(null) }
+    var roomEntry by remember { mutableStateOf<GlobalRoomEntry?>(null) }
+    val roomCode = roomEntry?.code
     var errorMessage by remember { mutableStateOf("") }
     LaunchedEffect(user?.uid) {
         if (user != null) {
-            RoomStore.joinGlobal(user, ProfileStore.name(context), ProfileStore.avatar(context), QuestionBank.load(context, "general")) { code, error ->
-                roomCode = code
-                code?.let { RoomStore.heartbeat(it, user) }
+            val questions = withContext(Dispatchers.IO) { QuestionBank.load(context, "general", limit = 100) }
+            RoomStore.joinGlobal(ProfileStore.name(context), ProfileStore.avatar(context), questions) { entry, error ->
+                roomEntry = entry
                 errorMessage = error ?: ""
             }
         }
     }
     DisposableEffect(roomCode) {
         val playerRegistration = roomCode?.let { code -> RoomStore.listen(code, user?.uid ?: "") { players = it } }
-        val sessionRegistration = roomCode?.let { code -> RoomStore.listenSession(code) { session = it } }
+        val sessionRegistration = roomCode?.let { code -> RoomStore.listenSession(code, serverOnly = true) { session = it } }
         onDispose { playerRegistration?.remove(); sessionRegistration?.remove() }
     }
     LaunchedEffect(roomCode, user?.uid) {
@@ -1157,12 +1169,16 @@ private fun GlobalMixScreen(onBack: () -> Unit, onProfile: (String) -> Unit) {
         if (user == null) {
             Text("Sign in to join worldwide play.", color = Ink, fontWeight = FontWeight.Black, fontSize = 32.sp, modifier = Modifier.padding(top = 24.dp))
             Text("Global Mix is always open—no room code required.", color = Muted, modifier = Modifier.padding(top = 8.dp))
-        } else if (roomCode == null) {
+        } else if (roomCode == null || session == null) {
             Text("Joining the live game…", color = Ink, fontWeight = FontWeight.Black, fontSize = 30.sp, modifier = Modifier.padding(top = 24.dp))
             Text(if (errorMessage.isBlank()) "Connecting you to everyone playing now." else errorMessage, color = if (errorMessage.isBlank()) Muted else Coral, modifier = Modifier.padding(top = 8.dp))
             Spacer(Modifier.height(20.dp)); LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = Neon, trackColor = DarkPurple)
         } else {
-            MultiplayerMatchScreen(code = roomCode ?: "", user = user, players = players, session = session ?: RoomSession(user.uid, "paused", 0, 0L, emptyList()), global = true, onProfile = onProfile, onLeave = { roomCode?.let { RoomStore.leave(it, user) }; onBack() })
+            session?.let { current ->
+                MultiplayerMatchScreen(code = roomCode, user = user, players = players, session = current,
+                    global = true, onProfile = onProfile, onLeave = { RoomStore.leave(roomCode, user); onBack() },
+                    firstQuestionIndex = roomEntry?.firstQuestionIndex ?: 0)
+            }
         }
         Spacer(Modifier.weight(1f)); Spacer(Modifier.height(24.dp))
     }
@@ -1234,7 +1250,7 @@ fun RoomScreen(onBack: () -> Unit, onAccount: () -> Unit, onGlobalMix: () -> Uni
 }
 
 @Composable
-private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: List<RoomPlayer>, session: RoomSession, global: Boolean, onProfile: (String) -> Unit, onLeave: () -> Unit) {
+private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: List<RoomPlayer>, session: RoomSession, global: Boolean, onProfile: (String) -> Unit, onLeave: () -> Unit, firstQuestionIndex: Int = 0) {
     val context = LocalContext.current
     var typedAnswer by remember { mutableStateOf("") }
     var submitted by remember { mutableStateOf(false) }
@@ -1242,7 +1258,7 @@ private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: Li
     var correctAnswer by remember { mutableStateOf("") }
     var score by remember { mutableIntStateOf(0) }
     var timeLeft by remember(code, session.startedAt) { mutableIntStateOf(30) }
-    var answerCount by remember(code, session.startedAt, session.questionIndex) { mutableIntStateOf(0) }
+    var answeredPlayers by remember(code, session.startedAt, session.questionIndex) { mutableStateOf(emptySet<String>()) }
     var rematching by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf("") }
     var progressionError by remember(code, session.startedAt, session.hostUid) { mutableStateOf("") }
@@ -1270,10 +1286,11 @@ private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: Li
         }
     }
     DisposableEffect(code, session.startedAt, session.questionIndex, session.status) {
-        val registration = if (session.status == "playing") RoomStore.listenAnswers(code, session.questionIndex) { answerCount = it } else null
+        val registration = if (session.status == "playing") RoomStore.listenAnswers(code, session.questionIndex) { answeredPlayers = it } else null
         onDispose { registration?.remove() }
     }
-    val everyoneAnswered = players.isNotEmpty() && answerCount >= players.size
+    val eligiblePlayers = players.filter { it.firstQuestionIndex <= session.questionIndex }
+    val everyoneAnswered = eligiblePlayers.isNotEmpty() && eligiblePlayers.all { it.uid in answeredPlayers }
     val shouldAdvance = isHost && session.status == "playing" &&
         session.questions.isNotEmpty() && (everyoneAnswered || timeLeft == 0)
     LaunchedEffect(code, session.startedAt, session.questionIndex, shouldAdvance) {
@@ -1312,6 +1329,14 @@ private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: Li
             Spacer(Modifier.height(24.dp)); if (!global && isHost) NrgButton(text = if (rematching) "STARTING…" else "REMATCH", enabled = !rematching, onClick = { rematching = true; RoomStore.rematch(code, user, QuestionBank.load(context, "general").take(5)) { errorMessage = it ?: ""; rematching = false } }, modifier = Modifier.fillMaxWidth())
             if (!global && isHost) Spacer(Modifier.height(10.dp)); NrgButton(text = "LEAVE MATCH", onClick = onLeave, modifier = Modifier.fillMaxWidth())
         }
+        return
+    }
+    if (global && session.questionIndex < firstQuestionIndex) {
+        Text("You’re in!", color = Ink, fontWeight = FontWeight.Black, fontSize = 32.sp, modifier = Modifier.padding(top = 28.dp))
+        Text(if (timeLeft > 0) "You’ll start on the next question. Up to $timeLeft seconds left." else "The next question is starting…",
+            color = Muted, modifier = Modifier.padding(top = 8.dp))
+        LinearProgressIndicator(progress = { timeLeft / 30f }, modifier = Modifier.fillMaxWidth().padding(top = 16.dp), color = Neon, trackColor = DarkPurple)
+        if (progressionError.isNotBlank()) Text("$progressionError Retrying…", color = Coral, modifier = Modifier.padding(top = 8.dp))
         return
     }
     val question = session.questions.getOrNull(session.questionIndex)
