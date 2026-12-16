@@ -1022,13 +1022,13 @@ fun HomeScreen(onPlay: (String) -> Unit, onTab: (String) -> Unit, onSettings: ()
     Box(Modifier.fillMaxSize()) {
     LazyColumn(modifier = Modifier.fillMaxSize().padding(horizontal = 22.dp).padding(bottom = 105.dp)) {
         item {
-            Spacer(Modifier.height(32.dp))
+            Spacer(Modifier.height(50.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Image(painter = painterResource(com.worldtrivia.app.R.drawable.high_nrg_icon), contentDescription = "High NRG Trivia logo", contentScale = ContentScale.Crop, modifier = Modifier.size(52.dp).clip(RoundedCornerShape(15.dp)))
+                Image(painter = painterResource(com.worldtrivia.app.R.drawable.high_nrg_icon), contentDescription = "High NRG Trivia logo", contentScale = ContentScale.Crop, modifier = Modifier.size(64.dp).clip(RoundedCornerShape(17.dp)))
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
-                    Text("HIGH NRG", fontWeight = FontWeight.Black, letterSpacing = 2.2.sp, color = Neon, fontSize = 16.sp)
-                    Text("TRIVIA", fontWeight = FontWeight.ExtraBold, letterSpacing = 3.8.sp, color = Ink, fontSize = 12.sp)
+                    Text("HIGH NRG", fontWeight = FontWeight.Black, letterSpacing = 2.5.sp, color = Neon, fontSize = 20.sp)
+                    Text("TRIVIA", fontWeight = FontWeight.ExtraBold, letterSpacing = 4.6.sp, color = Ink, fontSize = 15.sp)
                 }
                 Icon(Icons.Default.Settings, contentDescription = "Settings", tint = Muted, modifier = Modifier.size(22.dp).clickable { onSettings() })
             }
