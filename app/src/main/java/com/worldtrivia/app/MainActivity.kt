@@ -2,6 +2,7 @@ package com.worldtrivia.app
 
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.graphics.BitmapFactory
 import android.media.MediaPlayer
 import android.net.Uri
@@ -85,9 +86,11 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.crashlytics.FirebaseCrashlytics
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.functions.FirebaseFunctions
+import com.google.firebase.perf.FirebasePerformance
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -250,6 +253,20 @@ private object StatsStore {
             .putInt("streak", stats.streak)
             .putInt("xp", stats.xp)
             .apply()
+    }
+    fun recordOnlineAnswer(context: Context, points: Int, correct: Boolean) {
+        val old = read(context)
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putInt("global_points", old.globalPoints + points)
+            .putInt("global_correct", old.globalCorrect + if (correct) 1 else 0)
+            .putInt("global_answered", old.globalAnswered + 1)
+            .putInt("xp", old.xp + points + if (correct) 25 else 0)
+            .apply()
+    }
+    fun recordOnlineGame(context: Context) {
+        val old = read(context)
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putInt("global_games", old.globalGames + 1).apply()
     }
 }
 
@@ -668,6 +685,11 @@ private object RoomStore {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        FirebaseCrashlytics.getInstance().setCrashlyticsCollectionEnabled(true)
+        FirebasePerformance.getInstance().isPerformanceCollectionEnabled = true
+        FirebaseAuth.getInstance().currentUser?.uid?.let { uid ->
+            FirebaseCrashlytics.getInstance().setUserId(uid)
+        }
         setContent { HighNRGTriviaApp() }
     }
 }
@@ -1394,8 +1416,7 @@ private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: Li
         if (session.status == "results") {
             // Private rooms are online matches too, so their points count toward
             // the player's online/overall score just like Global Mix.
-            StatsStore.record(context, score, score / 100, session.questions.size, "global")
-            SeasonStore.add(context, score)
+            StatsStore.recordOnlineGame(context)
             FriendsStore.recordSharedMatch(user, players)
             FirebaseAuth.getInstance().currentUser?.let { ProfileCloudStore.save(context, it); ProfileCloudStore.recordMatch(it, if (global) "global" else "private", score, score / 100, session.questions.size) }
         }
@@ -1443,7 +1464,7 @@ private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: Li
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 7.dp)) { items(players) { player -> Row(Modifier.clip(RoundedCornerShape(14.dp)).background(Surface).clickable { onProfile(player.uid) }.padding(horizontal = 9.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) { PlayerAvatar(player.avatar, Modifier.size(26.dp).clip(CircleShape)); Spacer(Modifier.width(6.dp)); Text(player.name.take(12), color = Ink, fontWeight = FontWeight.Bold, fontSize = 11.sp) } } }
         Spacer(Modifier.height(30.dp)); Text(question.category, color = Coral, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp); Spacer(Modifier.height(10.dp)); Text(question.text, color = Ink, fontWeight = FontWeight.ExtraBold, fontSize = 27.sp, lineHeight = 33.sp)
         Spacer(Modifier.height(22.dp)); OutlinedTextField(value = typedAnswer, onValueChange = { typedAnswer = it }, enabled = !submitted && timeLeft > 0, modifier = Modifier.fillMaxWidth(), label = { Text("Type your answer") }, singleLine = true, colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Neon, unfocusedBorderColor = Muted, focusedLabelColor = Neon, cursorColor = Neon, focusedTextColor = Ink, unfocusedTextColor = Ink))
-        Spacer(Modifier.height(12.dp)); NrgButton(text = if (submitted) "ANSWER SUBMITTED" else "SUBMIT ANSWER", enabled = !submitted && typedAnswer.isNotBlank() && timeLeft > 0, onClick = { submitted = true; RoomStore.submitAnswer(code, user, session.questionIndex, typedAnswer.trim()) { correct, points, serverAnswer, error -> if (error != null) { submitted = false; errorMessage = error } else { answerCorrect = correct; correctAnswer = serverAnswer; score += points } } }, modifier = Modifier.fillMaxWidth())
+        Spacer(Modifier.height(12.dp)); NrgButton(text = if (submitted) "ANSWER SUBMITTED" else "SUBMIT ANSWER", enabled = !submitted && typedAnswer.isNotBlank() && timeLeft > 0, onClick = { submitted = true; RoomStore.submitAnswer(code, user, session.questionIndex, typedAnswer.trim()) { correct, points, serverAnswer, error -> if (error != null) { submitted = false; errorMessage = error } else { answerCorrect = correct; correctAnswer = serverAnswer; score += points; StatsStore.recordOnlineAnswer(context, points, correct); SeasonStore.add(context, points) } } }, modifier = Modifier.fillMaxWidth())
         if (submitted) {
             Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = if (answerCorrect == true) Color(0xFF163D18) else Purple), modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) {
                 Column(Modifier.padding(16.dp)) {
@@ -1491,6 +1512,19 @@ fun SettingsScreen(onBack: () -> Unit) {
                 Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text("Show age", color = Ink, fontWeight = FontWeight.Bold); Text("Keep your age hidden by default", color = Muted, fontSize = 12.sp) }; Switch(checked = privacy.showAge, onCheckedChange = { PrivacyStore.setShowAge(context, it); privacy = privacy.copy(showAge = it) }, colors = SwitchDefaults.colors(checkedThumbColor = Black, checkedTrackColor = Neon, uncheckedThumbColor = Muted, uncheckedTrackColor = DarkPurple)) }
                 Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text("Show location", color = Ink, fontWeight = FontWeight.Bold); Text("Share only a general location if desired", color = Muted, fontSize = 12.sp) }; Switch(checked = privacy.showLocation, onCheckedChange = { PrivacyStore.setShowLocation(context, it); privacy = privacy.copy(showLocation = it) }, colors = SwitchDefaults.colors(checkedThumbColor = Black, checkedTrackColor = Neon, uncheckedThumbColor = Muted, uncheckedTrackColor = DarkPurple)) }
                 Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text("Show bio", color = Ink, fontWeight = FontWeight.Bold); Text("Control whether your bio appears publicly", color = Muted, fontSize = 12.sp) }; Switch(checked = privacy.showBio, onCheckedChange = { PrivacyStore.setShowBio(context, it); privacy = privacy.copy(showBio = it) }, colors = SwitchDefaults.colors(checkedThumbColor = Black, checkedTrackColor = Neon, uncheckedThumbColor = Muted, uncheckedTrackColor = DarkPurple)) }
+            }
+        }
+        Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth().padding(top = 14.dp)) {
+            Column(Modifier.padding(horizontal = 18.dp, vertical = 12.dp)) {
+                Text("Legal", color = Neon, fontWeight = FontWeight.Black, fontSize = 16.sp)
+                Text("Review how High NRG Trivia handles data and account use.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp, bottom = 8.dp))
+                NrgButton(text = "PRIVACY POLICY", onClick = {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/tschires/high-nrg-trivia/blob/main/docs/privacy-policy.md")))
+                }, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(8.dp))
+                NrgButton(text = "TERMS OF SERVICE", onClick = {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/tschires/high-nrg-trivia/blob/main/docs/terms-of-service.md")))
+                }, modifier = Modifier.fillMaxWidth())
             }
         }
         Spacer(Modifier.weight(1f)); Text("Settings are saved on this phone.", color = Muted, fontSize = 12.sp); Spacer(Modifier.height(24.dp))

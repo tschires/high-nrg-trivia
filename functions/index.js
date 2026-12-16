@@ -58,16 +58,36 @@ exports.submitAnswer = onCall(async (request) => {
   );
   const points = correct ? 100 : 0;
   const answerRef = roomRef.collection("answers").doc(`${request.auth.uid}_${questionIndex}`);
-  if ((await answerRef.get()).exists) {
-    throw new HttpsError("already-exists", "You already answered this question.");
-  }
-  await answerRef.set({
-    uid: request.auth.uid,
-    questionIndex,
-    answer,
-    correct,
-    points,
-    submittedAt: FieldValue.serverTimestamp(),
+  const profileRef = db.collection("profiles").doc(request.auth.uid);
+  const leaderboardRef = db.collection("leaderboards").doc(request.auth.uid);
+  await db.runTransaction(async (transaction) => {
+    const existingAnswer = await transaction.get(answerRef);
+    if (existingAnswer.exists) {
+      throw new HttpsError("already-exists", "You already answered this question.");
+    }
+    transaction.set(answerRef, {
+      uid: request.auth.uid,
+      questionIndex,
+      answer,
+      correct,
+      points,
+      submittedAt: FieldValue.serverTimestamp(),
+    });
+    transaction.set(profileRef, {
+      points: FieldValue.increment(points),
+      globalPoints: FieldValue.increment(points),
+      correct: FieldValue.increment(correct ? 1 : 0),
+      globalCorrect: FieldValue.increment(correct ? 1 : 0),
+      answered: FieldValue.increment(1),
+      globalAnswered: FieldValue.increment(1),
+      xp: FieldValue.increment(points + (correct ? 25 : 0)),
+      updatedAt: FieldValue.serverTimestamp(),
+    }, { merge: true });
+    transaction.set(leaderboardRef, {
+      points: FieldValue.increment(points),
+      globalPoints: FieldValue.increment(points),
+      updatedAt: FieldValue.serverTimestamp(),
+    }, { merge: true });
   });
 
   return { correct, points, correctAnswer };
