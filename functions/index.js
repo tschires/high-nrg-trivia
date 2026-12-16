@@ -1,6 +1,7 @@
 const { onCall, HttpsError } = require("firebase-functions/v2/https");
 const { onDocumentCreated } = require("firebase-functions/v2/firestore");
 const { initializeApp } = require("firebase-admin/app");
+const { getAuth } = require("firebase-admin/auth");
 const { getFirestore, FieldValue } = require("firebase-admin/firestore");
 const { getMessaging } = require("firebase-admin/messaging");
 
@@ -106,6 +107,23 @@ exports.getPublicProfile = onCall(async (request) => {
     points: Number(data.points || 0),
     level: Number(data.level || 1),
   };
+});
+
+exports.deleteAccount = onCall(async (request) => {
+  if (!request.auth) throw new HttpsError("unauthenticated", "Sign in to delete your account.");
+  const uid = request.auth.uid;
+  const refs = [
+    db.collection("profiles").doc(uid),
+    db.collection("publicProfiles").doc(uid),
+    db.collection("leaderboards").doc(uid),
+    db.collection("presence").doc(uid),
+    db.collection("friends").doc(uid),
+    db.collection("friendRequests").doc(uid),
+    db.collection("roomInvites").doc(uid),
+  ];
+  await Promise.all(refs.map((ref) => db.recursiveDelete(ref)));
+  await getAuth().deleteUser(uid);
+  return { ok: true };
 });
 
 function normalize(value) {

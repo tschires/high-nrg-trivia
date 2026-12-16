@@ -29,6 +29,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -139,7 +141,7 @@ private data class PlayerStats(val localGames: Int, val localPoints: Int, val lo
     val level: Int get() = (xp / 1000) + 1
     val levelProgress: Float get() = (xp % 1000) / 1000f
 }
-private data class AppSettings(val sound: Boolean, val haptics: Boolean, val musicVolume: Float, val effectsVolume: Float)
+private data class AppSettings(val sound: Boolean, val haptics: Boolean, val musicVolume: Float, val effectsVolume: Float, val notifications: Boolean)
 private data class ProfilePrivacy(val publicProfile: Boolean, val showAge: Boolean, val showLocation: Boolean, val showBio: Boolean)
 private data class CloudRanking(val uid: String, val name: String, val localPoints: Int, val globalPoints: Int, val totalPoints: Int, val weeklyPoints: Int, val monthlyPoints: Int, val avatar: String)
 private data class MatchRecord(val mode: String, val score: Int, val correct: Int, val total: Int, val createdAt: Long)
@@ -236,6 +238,19 @@ private object MenuMusic {
 
 private val AnswerWhitespace = Regex("[\\s\\p{Z}]+")
 private val LeadingAnswerArticle = Regex("^(the|a|an) ")
+
+private fun friendlyError(error: Throwable?, fallback: String): String {
+    val raw = error?.message.orEmpty()
+    val text = raw.lowercase()
+    return when {
+        text.contains("permission_denied") || text.contains("missing or insufficient permissions") -> "You don’t have permission to do that. Check your account and try again."
+        text.contains("network") || text.contains("unable to resolve host") || text.contains("unavailable") -> "Connection problem. Check your internet and try again."
+        text.contains("deadline") || text.contains("timed out") -> "That took too long. Check your connection and try again."
+        text.contains("unauthenticated") || text.contains("sign in") -> "Please sign in again to continue."
+        text.contains("not-found") || text.contains("not found") -> "We couldn’t find that room or player."
+        else -> fallback
+    }
+}
 
 private fun normalizeTriviaAnswer(answer: String): String =
     answer.trim().lowercase().replace(AnswerWhitespace, " ").replace(LeadingAnswerArticle, "")
@@ -405,13 +420,31 @@ private object SettingsStore {
             sound = prefs.getBoolean("sound", true),
             haptics = prefs.getBoolean("haptics", true),
             musicVolume = prefs.getFloat("music_volume", .8f),
-            effectsVolume = prefs.getFloat("effects_volume", 1f)
+            effectsVolume = prefs.getFloat("effects_volume", 1f),
+            notifications = prefs.getBoolean("notifications", true)
         )
     }
     fun setSound(context: Context, enabled: Boolean) { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("sound", enabled).apply() }
     fun setHaptics(context: Context, enabled: Boolean) { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("haptics", enabled).apply() }
     fun setMusicVolume(context: Context, volume: Float) { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putFloat("music_volume", volume.coerceIn(0f, 1f)).apply() }
     fun setEffectsVolume(context: Context, volume: Float) { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putFloat("effects_volume", volume.coerceIn(0f, 1f)).apply() }
+    fun setNotifications(context: Context, enabled: Boolean) { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("notifications", enabled).apply() }
+}
+
+private object AccountStore {
+    fun delete(context: Context, onComplete: (String?) -> Unit) {
+        FirebaseFunctions.getInstance().getHttpsCallable("deleteAccount").call()
+            .addOnSuccessListener {
+                context.getSharedPreferences("high_nrg_profile", Context.MODE_PRIVATE).edit().clear().apply()
+                context.getSharedPreferences("high_nrg_stats", Context.MODE_PRIVATE).edit().clear().apply()
+                context.getSharedPreferences("high_nrg_privacy", Context.MODE_PRIVATE).edit().clear().apply()
+                context.getSharedPreferences("high_nrg_seasons", Context.MODE_PRIVATE).edit().clear().apply()
+                context.getSharedPreferences("high_nrg_settings", Context.MODE_PRIVATE).edit().clear().apply()
+                FirebaseAuth.getInstance().signOut()
+                onComplete(null)
+            }
+            .addOnFailureListener { onComplete(friendlyError(it, "We couldn’t delete your account. Please try again.")) }
+    }
 }
 
 private object PrivacyStore {
@@ -580,7 +613,7 @@ private object FriendsStore {
     }
     fun sendRequest(user: FirebaseUser, target: FriendProfile, context: Context, onComplete: (String?) -> Unit) {
         db.collection("friendRequests").document(target.uid).collection("incoming").document(user.uid).set(mapOf("name" to ProfileStore.name(context), "avatar" to ProfileStore.avatar(context), "fromUid" to user.uid, "toUid" to target.uid))
-            .addOnSuccessListener { onComplete(null) }.addOnFailureListener { onComplete(it.localizedMessage ?: "Could not send request.") }
+            .addOnSuccessListener { onComplete(null) }.addOnFailureListener { onComplete(friendlyError(it, "Could not send the friend request. Please try again.")) }
     }
     fun loadPublicProfile(uid: String, onComplete: (PublicProfile?) -> Unit) {
         FirebaseFunctions.getInstance().getHttpsCallable("getPublicProfile")
@@ -614,13 +647,13 @@ private object FriendsStore {
         FirebaseFunctions.getInstance().getHttpsCallable("acceptFriendRequest")
             .call(mapOf("fromUid" to request.uid))
             .addOnSuccessListener { onComplete(null) }
-            .addOnFailureListener { onComplete(it.localizedMessage ?: "Could not accept request.") }
+            .addOnFailureListener { onComplete(friendlyError(it, "Could not accept the friend request. Please try again.")) }
     }
     fun invite(user: FirebaseUser, friendUid: String, roomCode: String, context: Context, onComplete: (String?) -> Unit) {
         val inviteId = "${roomCode}_${System.currentTimeMillis()}"
         db.collection("roomInvites").document(friendUid).collection("inbox").document(inviteId).set(mapOf("roomCode" to roomCode, "fromUid" to user.uid, "fromName" to ProfileStore.name(context)))
             .addOnSuccessListener { onComplete(null) }
-            .addOnFailureListener { onComplete(it.localizedMessage ?: "Could not send the invite.") }
+            .addOnFailureListener { onComplete(friendlyError(it, "Could not send the invite. Please try again.")) }
     }
     fun consumeInvite(user: FirebaseUser, inviteId: String) {
         db.collection("roomInvites").document(user.uid).collection("inbox").document(inviteId).delete()
@@ -630,7 +663,7 @@ private object FriendsStore {
             "uid" to user.uid, "roomCode" to roomCode, "questionIndex" to questionIndex,
             "question" to question, "submittedAnswer" to submittedAnswer, "reason" to reason,
             "createdAt" to com.google.firebase.firestore.FieldValue.serverTimestamp(), "status" to "open"
-        )).addOnSuccessListener { onComplete(null) }.addOnFailureListener { onComplete(it.localizedMessage ?: "Could not send report.") }
+        )).addOnSuccessListener { onComplete(null) }.addOnFailureListener { onComplete(friendlyError(it, "Could not send the report. Please try again.")) }
     }
 }
 
@@ -644,9 +677,9 @@ private object RoomStore {
             .addOnSuccessListener {
                 roomRef.collection("players").document(user.uid).set(mapOf("name" to name, "avatar" to if (avatar.startsWith("uri:")) "avatar_neon_runner" else avatar, "lastSeenAt" to System.currentTimeMillis()), SetOptions.merge())
                     .addOnSuccessListener { onComplete(code, null) }
-                    .addOnFailureListener { onComplete(null, it.localizedMessage ?: "Could not add you to the room.") }
+                    .addOnFailureListener { onComplete(null, friendlyError(it, "Could not add you to the room. Please try again.")) }
             }
-            .addOnFailureListener { onComplete(null, it.localizedMessage ?: "Could not create the room.") }
+            .addOnFailureListener { onComplete(null, friendlyError(it, "Could not create the room. Please try again.")) }
     }
 
     fun join(code: String, user: FirebaseUser, name: String, avatar: String, onComplete: (String?, String?) -> Unit) {
@@ -660,9 +693,9 @@ private object RoomStore {
             } else {
                 roomRef.collection("players").document(user.uid).set(mapOf("name" to name, "avatar" to if (avatar.startsWith("uri:")) "avatar_neon_runner" else avatar, "lastSeenAt" to System.currentTimeMillis()), SetOptions.merge())
                     .addOnSuccessListener { onComplete(normalized, null) }
-                    .addOnFailureListener { onComplete(null, it.localizedMessage ?: "Could not join the room.") }
+                    .addOnFailureListener { onComplete(null, friendlyError(it, "Could not join the room. Please try again.")) }
             }
-        }.addOnFailureListener { onComplete(null, it.localizedMessage ?: "Could not check that room.") }
+        }.addOnFailureListener { onComplete(null, friendlyError(it, "Could not check that room. Please try again.")) }
     }
 
     fun heartbeat(code: String, user: FirebaseUser) {
@@ -701,7 +734,7 @@ private object RoomStore {
     fun listenSession(code: String, serverOnly: Boolean = false, onError: (String) -> Unit = {}, onSession: (RoomSession?) -> Unit): com.google.firebase.firestore.ListenerRegistration =
         db.collection("rooms").document(code).addSnapshotListener(com.google.firebase.firestore.MetadataChanges.INCLUDE) { snapshot, error ->
             if (error != null) {
-                onError("Room sync failed (${error.code}).")
+                onError(friendlyError(error, "Reconnecting to the live room…"))
                 onSession(null)
                 return@addSnapshotListener
             }
@@ -733,7 +766,7 @@ private object RoomStore {
                 "acceptedAnswers" to question.acceptedAnswers
             ))
         }
-        batch.commit().addOnSuccessListener { onComplete(null) }.addOnFailureListener { onComplete(it.localizedMessage ?: "Could not start the match.") }
+        batch.commit().addOnSuccessListener { onComplete(null) }.addOnFailureListener { onComplete(friendlyError(it, "Could not start the match. Please try again.")) }
     }
 
     fun rematch(code: String, user: FirebaseUser, questions: List<Question>, onComplete: (String?) -> Unit) {
@@ -767,7 +800,7 @@ private object RoomStore {
                 val data = result.data as? Map<*, *>
                 onComplete(data?.get("correct") == true, (data?.get("points") as? Number)?.toInt() ?: 0, data?.get("correctAnswer")?.toString() ?: "", null)
             }
-            .addOnFailureListener { onComplete(false, 0, "", it.localizedMessage ?: "Could not submit answer.") }
+            .addOnFailureListener { onComplete(false, 0, "", friendlyError(it, "Could not submit your answer. Please try again.")) }
     }
 
     fun revealGlobalAnswer(code: String, questionIndex: Int, onComplete: (String, String?) -> Unit) {
@@ -777,7 +810,7 @@ private object RoomStore {
                 val data = result.data as? Map<*, *>
                 onComplete(data?.get("correctAnswer")?.toString().orEmpty(), null)
             }
-            .addOnFailureListener { onComplete("", it.localizedMessage ?: "Could not reveal the answer yet.") }
+            .addOnFailureListener { onComplete("", friendlyError(it, "The answer is still syncing. Please try again.")) }
     }
 
     fun joinGlobal(name: String, avatar: String, questions: List<Question>, onComplete: (GlobalRoomEntry?, String?) -> Unit) {
@@ -798,7 +831,7 @@ private object RoomStore {
                     onComplete(GlobalRoomEntry(roomId, firstQuestion), null)
                 }
             }
-            .addOnFailureListener { onComplete(null, it.localizedMessage ?: "Could not join Global Mix.") }
+            .addOnFailureListener { onComplete(null, friendlyError(it, "Could not join Global Mix. Please try again.")) }
     }
 
     fun leave(code: String, user: FirebaseUser) {
@@ -830,10 +863,12 @@ class MainActivity : ComponentActivity() {
         FirebasePerformance.getInstance().isPerformanceCollectionEnabled = true
         FirebaseAuth.getInstance().currentUser?.let { user ->
             val db = FirebaseFirestore.getInstance()
-            FirebaseMessaging.getInstance().token.addOnSuccessListener { token ->
-                db.collection("profiles").document(user.uid).set(mapOf("notificationToken" to token), SetOptions.merge())
+            if (SettingsStore.read(this).notifications) {
+                FirebaseMessaging.getInstance().token.addOnSuccessListener { token ->
+                    db.collection("profiles").document(user.uid).set(mapOf("notificationToken" to token), SetOptions.merge())
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1001)
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1001)
             val uid = user.uid
             FirebaseCrashlytics.getInstance().setUserId(uid)
         }
@@ -882,8 +917,10 @@ fun HighNRGTriviaApp() {
             delay(30_000)
         }
     }
-    BackHandler(enabled = appReady && screen != "game") {
-        if (screen != "home") {
+    BackHandler(enabled = appReady) {
+        if (screen == "game" || screen == "rooms" || screen == "global") {
+            showExitDialog = true
+        } else if (screen != "home") {
             screen = "home"
         } else if (tab != "home") {
             tab = "home"
@@ -914,9 +951,9 @@ fun HighNRGTriviaApp() {
         if (showExitDialog) {
             AlertDialog(
                 onDismissRequest = { showExitDialog = false },
-                title = { Text("Exit High NRG Trivia?", color = Ink, fontWeight = FontWeight.Black) },
-                text = { Text("Are you sure you want to leave the game?", color = Muted) },
-                confirmButton = { TextButton(onClick = { showExitDialog = false; activity?.finish() }) { Text("EXIT", color = Neon, fontWeight = FontWeight.Bold) } },
+                title = { Text(if (screen == "game" || screen == "rooms" || screen == "global") "Leave this game?" else "Exit High NRG Trivia?", color = Ink, fontWeight = FontWeight.Black) },
+                text = { Text(if (screen == "game" || screen == "rooms" || screen == "global") "Your current progress will not be saved." else "Are you sure you want to exit?", color = Muted) },
+                confirmButton = { TextButton(onClick = { showExitDialog = false; if (screen == "rooms" || screen == "global") screen = "home" else if (screen == "game") screen = "home" else activity?.finish() }) { Text(if (screen == "game" || screen == "rooms" || screen == "global") "LEAVE" else "EXIT", color = Neon, fontWeight = FontWeight.Bold) } },
                 dismissButton = { TextButton(onClick = { showExitDialog = false }) { Text("STAY", color = Ink, fontWeight = FontWeight.Bold) } },
                 containerColor = Surface
             )
@@ -1287,9 +1324,9 @@ fun AuthScreen(onBack: () -> Unit) {
         runCatching { task.result.idToken }.onSuccess { token ->
             if (!token.isNullOrBlank()) auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).addOnCompleteListener { signIn ->
                 if (signIn.isSuccessful) { PrivacyStore.setPublicProfile(context, true); auth.currentUser?.let { ProfileCloudStore.save(context, it) }; onBack() }
-                else errorMessage = signIn.exception?.localizedMessage ?: "Google sign-in failed."
+                else errorMessage = friendlyError(signIn.exception, "Google sign-in failed. Please try again.")
             } else errorMessage = "Google sign-in did not return an account."
-        }.onFailure { errorMessage = it.localizedMessage ?: "Google sign-in was cancelled." }
+        }.onFailure { errorMessage = friendlyError(it, "Google sign-in was cancelled.") }
     }
     val googleClient = remember(context) {
         val options = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
@@ -1332,7 +1369,7 @@ fun AuthScreen(onBack: () -> Unit) {
                                 PrivacyStore.setPublicProfile(context, true)
                                 FirebaseAuth.getInstance().currentUser?.let { ProfileCloudStore.save(context, it) }
                                 onBack()
-                            } else errorMessage = result.exception?.localizedMessage ?: "Account action failed."
+                            } else errorMessage = friendlyError(result.exception, "Account action failed. Please check your details and try again.")
                         }
                     }
                 }
@@ -1524,11 +1561,12 @@ fun RoomScreen(onBack: () -> Unit, onAccount: () -> Unit, onGlobalMix: () -> Uni
     var friends by remember { mutableStateOf<List<FriendProfile>>(emptyList()) }
     var errorMessage by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    var syncAttempt by remember { mutableIntStateOf(0) }
     LaunchedEffect(user?.uid) { user?.let { FriendsStore.loadFriends(it) { friends = it } } }
     LaunchedEffect(initialCode) { if (initialCode.isNotBlank() && roomCode == null) codeInput = initialCode }
-    DisposableEffect(roomCode) {
+    DisposableEffect(roomCode, syncAttempt) {
         val playerRegistration = roomCode?.let { code -> RoomStore.listen(code, user?.uid ?: "") { players = it } }
-        val sessionRegistration = roomCode?.let { code -> RoomStore.listenSession(code) { session = it } }
+        val sessionRegistration = roomCode?.let { code -> RoomStore.listenSession(code, onError = { errorMessage = it }) { session = it } }
         onDispose { playerRegistration?.remove(); sessionRegistration?.remove() }
     }
     LaunchedEffect(roomCode, user?.uid) {
@@ -1561,6 +1599,11 @@ fun RoomScreen(onBack: () -> Unit, onAccount: () -> Unit, onGlobalMix: () -> Uni
                 RoomStore.join(codeInput, user, ProfileStore.name(context), ProfileStore.avatar(context)) { code, error -> busy = false; roomCode = code; code?.let { ActiveRoomStore.save(context, it) }; errorMessage = error ?: "" }
             }, modifier = Modifier.fillMaxWidth())
             if (errorMessage.isNotBlank()) Text(errorMessage, color = Coral, fontSize = 12.sp, modifier = Modifier.padding(top = 12.dp))
+        } else if (roomCode != null && session == null) {
+            Text("Reconnecting to your room…", color = Ink, fontWeight = FontWeight.Black, fontSize = 32.sp, modifier = Modifier.padding(top = 24.dp))
+            Text(errorMessage.ifBlank { "Checking the live game connection." }, color = if (errorMessage.isBlank()) Muted else Coral, modifier = Modifier.padding(top = 8.dp))
+            Spacer(Modifier.height(18.dp)); NrgButton(text = "TRY AGAIN", onClick = { errorMessage = ""; syncAttempt++ }, modifier = Modifier.fillMaxWidth())
+            Spacer(Modifier.height(10.dp)); NrgButton(text = "LEAVE ROOM", onClick = { RoomStore.leave(roomCode ?: "", user); ActiveRoomStore.clear(context); roomCode = null; players = emptyList(); session = null }, modifier = Modifier.fillMaxWidth())
         } else if (session?.status == "playing" || session?.status == "results") {
             MultiplayerMatchScreen(code = roomCode ?: "", user = user, players = players, session = session ?: RoomSession(user.uid, "waiting", 0, 0L, emptyList()), global = false, onProfile = onProfile, onLeave = { roomCode?.let { RoomStore.leave(it, user) }; ActiveRoomStore.clear(context); roomCode = null; players = emptyList(); session = null })
         } else {
@@ -1749,7 +1792,10 @@ fun SettingsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     var settings by remember { mutableStateOf(SettingsStore.read(context)) }
     var privacy by remember { mutableStateOf(PrivacyStore.read(context)) }
-    Column(Modifier.fillMaxSize().padding(horizontal = 22.dp)) {
+    var deleteDialog by remember { mutableStateOf(false) }
+    var deleteBusy by remember { mutableStateOf(false) }
+    var deleteMessage by remember { mutableStateOf("") }
+    Column(Modifier.fillMaxSize().padding(horizontal = 22.dp).verticalScroll(rememberScrollState())) {
         Spacer(Modifier.height(32.dp)); Row(verticalAlignment = Alignment.CenterVertically) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Ink, modifier = Modifier.size(24.dp).clickable { onBack() }); Spacer(Modifier.width(14.dp)); Text("SETTINGS", color = Neon, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp) }
         Text("Make it yours.", color = Ink, fontWeight = FontWeight.Black, fontSize = 34.sp, modifier = Modifier.padding(top = 22.dp))
         Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth().padding(top = 22.dp)) {
@@ -1760,6 +1806,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                 Text("Effects volume  ${(settings.effectsVolume * 100).toInt()}%", color = Ink, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
                 Slider(value = settings.effectsVolume, onValueChange = { SettingsStore.setEffectsVolume(context, it); settings = settings.copy(effectsVolume = it) }, enabled = settings.sound, valueRange = 0f..1f, colors = SliderDefaults.colors(thumbColor = Neon, activeTrackColor = Neon, inactiveTrackColor = DarkPurple, disabledThumbColor = Muted, disabledActiveTrackColor = DarkPurple, disabledInactiveTrackColor = DarkPurple))
                 Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text("Haptic feedback", color = Ink, fontWeight = FontWeight.Bold); Text("Vibration for taps and answers", color = Muted, fontSize = 12.sp) }; Switch(checked = settings.haptics, onCheckedChange = { SettingsStore.setHaptics(context, it); settings = settings.copy(haptics = it) }, colors = SwitchDefaults.colors(checkedThumbColor = Black, checkedTrackColor = Neon, uncheckedThumbColor = Muted, uncheckedTrackColor = DarkPurple)) }
+                Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text("Notifications", color = Ink, fontWeight = FontWeight.Bold); Text("Friend requests and private-room invites", color = Muted, fontSize = 12.sp) }; Switch(checked = settings.notifications, onCheckedChange = { enabled -> SettingsStore.setNotifications(context, enabled); settings = settings.copy(notifications = enabled); FirebaseAuth.getInstance().currentUser?.let { user -> if (enabled) FirebaseMessaging.getInstance().token.addOnSuccessListener { token -> FirebaseFirestore.getInstance().collection("profiles").document(user.uid).set(mapOf("notificationToken" to token), SetOptions.merge()) } else { FirebaseMessaging.getInstance().deleteToken(); FirebaseFirestore.getInstance().collection("profiles").document(user.uid).set(mapOf("notificationToken" to com.google.firebase.firestore.FieldValue.delete()), SetOptions.merge()) } } }, colors = SwitchDefaults.colors(checkedThumbColor = Black, checkedTrackColor = Neon, uncheckedThumbColor = Muted, uncheckedTrackColor = DarkPurple)) }
             }
         }
         Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth().padding(top = 14.dp)) {
@@ -1783,9 +1830,31 @@ fun SettingsScreen(onBack: () -> Unit) {
                 NrgButton(text = "TERMS OF SERVICE", onClick = {
                     context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/tschires/high-nrg-trivia/blob/main/docs/terms-of-service.md")))
                 }, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(8.dp))
+                TextButton(onClick = {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/tschires/high-nrg-trivia/blob/main/docs/account-deletion.md")))
+                }, modifier = Modifier.fillMaxWidth()) { Text("ACCOUNT DELETION HELP", color = Neon, fontWeight = FontWeight.Bold) }
             }
         }
-        Spacer(Modifier.weight(1f)); Text("Settings are saved on this phone.", color = Muted, fontSize = 12.sp); Spacer(Modifier.height(24.dp))
+        Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth().padding(top = 14.dp)) {
+            Column(Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
+                Text("Account data", color = Neon, fontWeight = FontWeight.Black, fontSize = 16.sp)
+                Text("Deleting your account removes your cloud profile, scores, friends, invites, and account login.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp, bottom = 10.dp))
+                if (deleteMessage.isNotBlank()) Text(deleteMessage, color = Coral, fontSize = 12.sp, modifier = Modifier.padding(bottom = 8.dp))
+                NrgButton(text = if (deleteBusy) "DELETING…" else "DELETE ACCOUNT", enabled = !deleteBusy && FirebaseAuth.getInstance().currentUser != null, onClick = { deleteDialog = true }, modifier = Modifier.fillMaxWidth())
+            }
+        }
+        Spacer(Modifier.height(24.dp)); Text("Settings are saved on this phone.", color = Muted, fontSize = 12.sp); Spacer(Modifier.height(24.dp))
+        if (deleteDialog) {
+            AlertDialog(
+                onDismissRequest = { if (!deleteBusy) deleteDialog = false },
+                title = { Text("Delete account?", color = Ink, fontWeight = FontWeight.Black) },
+                text = { Text("This permanently removes your profile, scores, friends, invites, and login. This cannot be undone.", color = Muted) },
+                confirmButton = { TextButton(enabled = !deleteBusy, onClick = { deleteBusy = true; AccountStore.delete(context) { message -> deleteBusy = false; if (message == null) { deleteDialog = false; onBack() } else deleteMessage = message } }) { Text("DELETE", color = Coral, fontWeight = FontWeight.Bold) } },
+                dismissButton = { TextButton(enabled = !deleteBusy, onClick = { deleteDialog = false }) { Text("CANCEL", color = Ink, fontWeight = FontWeight.Bold) } },
+                containerColor = Surface
+            )
+        }
     }
 }
 
