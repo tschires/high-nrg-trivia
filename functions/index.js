@@ -94,13 +94,15 @@ exports.joinGlobalMix = onCall(async (request) => {
     .sort((a, b) => Number(a.data().roomNumber || 0) - Number(b.data().roomNumber || 0));
 
   // Prefer the player's previous room, including when their slot makes it full.
+  const playerSnapshots = await Promise.all(candidates.map((room) =>
+    room.ref.collection("players").doc(uid).get()
+  ));
   const previousRooms = [];
   const otherRooms = [];
-  for (const room of candidates) {
-    const player = await room.ref.collection("players").doc(uid).get();
-    if (player.exists) previousRooms.push(room);
+  candidates.forEach((room, index) => {
+    if (playerSnapshots[index].exists) previousRooms.push(room);
     else if (Number(room.data().playerCount || 0) < MAX_GLOBAL_PLAYERS) otherRooms.push(room);
-  }
+  });
 
   for (const room of [...previousRooms, ...otherRooms]) {
     const roomRef = room.ref;

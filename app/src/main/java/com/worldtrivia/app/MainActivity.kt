@@ -1176,15 +1176,25 @@ private fun GlobalMixScreen(onBack: () -> Unit, onProfile: (String) -> Unit) {
     var players by remember { mutableStateOf<List<RoomPlayer>>(emptyList()) }
     var session by remember { mutableStateOf<RoomSession?>(null) }
     var roomEntry by remember { mutableStateOf<GlobalRoomEntry?>(null) }
+    var joinAttempt by remember { mutableIntStateOf(0) }
     val roomCode = roomEntry?.code
     var errorMessage by remember { mutableStateOf("") }
-    LaunchedEffect(user?.uid) {
+    LaunchedEffect(user?.uid, joinAttempt) {
         if (user != null) {
+            roomEntry = null
+            session = null
+            errorMessage = ""
             val questions = withContext(Dispatchers.IO) { QuestionBank.load(context, "general", limit = 100) }
             RoomStore.joinGlobal(ProfileStore.name(context), ProfileStore.avatar(context), questions) { entry, error ->
                 roomEntry = entry
                 errorMessage = error ?: ""
             }
+        }
+    }
+    LaunchedEffect(user?.uid, joinAttempt) {
+        delay(20_000)
+        if (roomEntry == null) {
+            errorMessage = "The live game took too long to respond."
         }
     }
     DisposableEffect(roomCode) {
@@ -1210,6 +1220,10 @@ private fun GlobalMixScreen(onBack: () -> Unit, onProfile: (String) -> Unit) {
             Text("Joining the live game…", color = Ink, fontWeight = FontWeight.Black, fontSize = 30.sp, modifier = Modifier.padding(top = 24.dp))
             Text(if (errorMessage.isBlank()) "Connecting you to everyone playing now." else errorMessage, color = if (errorMessage.isBlank()) Muted else Coral, modifier = Modifier.padding(top = 8.dp))
             Spacer(Modifier.height(20.dp)); LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = Neon, trackColor = DarkPurple)
+            if (errorMessage.isNotBlank()) {
+                Spacer(Modifier.height(16.dp))
+                NrgButton(text = "TRY AGAIN", onClick = { joinAttempt++ }, modifier = Modifier.fillMaxWidth())
+            }
         } else {
             session?.let { current ->
                 MultiplayerMatchScreen(code = roomCode, user = user, players = players, session = current,
