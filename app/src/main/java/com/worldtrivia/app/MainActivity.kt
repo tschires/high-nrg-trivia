@@ -550,10 +550,16 @@ private object RoomStore {
             } ?: emptyList())
         }
 
-    fun listenSession(code: String, serverOnly: Boolean = false, onSession: (RoomSession?) -> Unit): com.google.firebase.firestore.ListenerRegistration =
-        db.collection("rooms").document(code).addSnapshotListener(com.google.firebase.firestore.MetadataChanges.INCLUDE) { snapshot, _ ->
+    fun listenSession(code: String, serverOnly: Boolean = false, onError: (String) -> Unit = {}, onSession: (RoomSession?) -> Unit): com.google.firebase.firestore.ListenerRegistration =
+        db.collection("rooms").document(code).addSnapshotListener(com.google.firebase.firestore.MetadataChanges.INCLUDE) { snapshot, error ->
+            if (error != null) {
+                onError("Room sync failed (${error.code}).")
+                onSession(null)
+                return@addSnapshotListener
+            }
             if (serverOnly && snapshot != null && (snapshot.metadata.isFromCache || snapshot.metadata.hasPendingWrites())) return@addSnapshotListener
             if (snapshot == null || !snapshot.exists()) {
+                onError("This room is no longer available.")
                 onSession(null)
             } else {
                 val questions = (snapshot.get("questions") as? List<*>)?.mapNotNull { raw ->
@@ -1177,29 +1183,40 @@ private fun GlobalMixScreen(onBack: () -> Unit, onProfile: (String) -> Unit) {
     var session by remember { mutableStateOf<RoomSession?>(null) }
     var roomEntry by remember { mutableStateOf<GlobalRoomEntry?>(null) }
     var joinAttempt by remember { mutableIntStateOf(0) }
+    var syncAttempt by remember { mutableIntStateOf(0) }
     val roomCode = roomEntry?.code
     var errorMessage by remember { mutableStateOf("") }
+    var connectionSeconds by remember(joinAttempt, syncAttempt, roomCode) { mutableIntStateOf(0) }
     LaunchedEffect(user?.uid, joinAttempt) {
         if (user != null) {
+            val attempt = joinAttempt
             roomEntry = null
             session = null
             errorMessage = ""
             val questions = withContext(Dispatchers.IO) { QuestionBank.load(context, "general", limit = 100) }
             RoomStore.joinGlobal(ProfileStore.name(context), ProfileStore.avatar(context), questions) { entry, error ->
+                if (attempt != joinAttempt) return@joinGlobal
                 roomEntry = entry
                 errorMessage = error ?: ""
             }
         }
     }
-    LaunchedEffect(user?.uid, joinAttempt) {
-        delay(20_000)
-        if (roomEntry == null) {
-            errorMessage = "The live game took too long to respond."
+    LaunchedEffect(user?.uid, joinAttempt, syncAttempt, roomCode, session == null, errorMessage) {
+        if (user == null || session != null || errorMessage.isNotBlank()) return@LaunchedEffect
+        repeat(20) {
+            delay(1000)
+            connectionSeconds++
         }
+        errorMessage = if (roomCode == null) "Matchmaking timed out." else "The room hasn’t sent a live question."
     }
-    DisposableEffect(roomCode) {
+    DisposableEffect(roomCode, syncAttempt) {
         val playerRegistration = roomCode?.let { code -> RoomStore.listen(code, user?.uid ?: "") { players = it } }
-        val sessionRegistration = roomCode?.let { code -> RoomStore.listenSession(code, serverOnly = true) { session = it } }
+        val sessionRegistration = roomCode?.let { code ->
+            RoomStore.listenSession(code, serverOnly = true, onError = { errorMessage = it }) {
+                if (it != null) errorMessage = ""
+                session = it
+            }
+        }
         onDispose { playerRegistration?.remove(); sessionRegistration?.remove() }
     }
     LaunchedEffect(roomCode, user?.uid) {
@@ -1218,17 +1235,30 @@ private fun GlobalMixScreen(onBack: () -> Unit, onProfile: (String) -> Unit) {
             Text("Global Mix is always open—no room code required.", color = Muted, modifier = Modifier.padding(top = 8.dp))
         } else if (roomCode == null || session == null) {
             Text("Joining the live game…", color = Ink, fontWeight = FontWeight.Black, fontSize = 30.sp, modifier = Modifier.padding(top = 24.dp))
-            Text(if (errorMessage.isBlank()) "Connecting you to everyone playing now." else errorMessage, color = if (errorMessage.isBlank()) Muted else Coral, modifier = Modifier.padding(top = 8.dp))
-            Spacer(Modifier.height(20.dp)); LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = Neon, trackColor = DarkPurple)
+            val phase = if (roomCode == null) "Finding a room" else "Syncing the question clock"
+            Text(errorMessage.ifBlank { "$phase · ${connectionSeconds}s elapsed" },
+                color = if (errorMessage.isBlank()) Muted else Coral, modifier = Modifier.padding(top = 8.dp))
+            if (errorMessage.isBlank()) {
+                Spacer(Modifier.height(20.dp))
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = Neon, trackColor = DarkPurple)
+            }
             if (errorMessage.isNotBlank()) {
                 Spacer(Modifier.height(16.dp))
-                NrgButton(text = "TRY AGAIN", onClick = { joinAttempt++ }, modifier = Modifier.fillMaxWidth())
+                NrgButton(text = "TRY AGAIN", onClick = {
+                    val retrySync = roomCode != null && connectionSeconds >= 20
+                    errorMessage = ""
+                    if (retrySync) syncAttempt++ else {
+                        roomEntry = null
+                        players = emptyList()
+                        joinAttempt++
+                    }
+                }, modifier = Modifier.fillMaxWidth())
             }
         } else {
             session?.let { current ->
                 MultiplayerMatchScreen(code = roomCode, user = user, players = players, session = current,
                     global = true, onProfile = onProfile, onLeave = { RoomStore.leave(roomCode, user); onBack() },
-                    firstQuestionIndex = roomEntry?.firstQuestionIndex ?: 0)
+                    firstQuestionIndex = roomEntry?.firstQuestionIndex ?: 0, onSync = { syncAttempt++ })
             }
         }
         Spacer(Modifier.weight(1f)); Spacer(Modifier.height(24.dp))
@@ -1301,14 +1331,16 @@ fun RoomScreen(onBack: () -> Unit, onAccount: () -> Unit, onGlobalMix: () -> Uni
 }
 
 @Composable
-private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: List<RoomPlayer>, session: RoomSession, global: Boolean, onProfile: (String) -> Unit, onLeave: () -> Unit, firstQuestionIndex: Int = 0) {
+private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: List<RoomPlayer>, session: RoomSession, global: Boolean, onProfile: (String) -> Unit, onLeave: () -> Unit, firstQuestionIndex: Int = 0, onSync: () -> Unit = {}) {
     val context = LocalContext.current
     var typedAnswer by remember { mutableStateOf("") }
     var submitted by remember { mutableStateOf(false) }
     var answerCorrect by remember { mutableStateOf<Boolean?>(null) }
     var correctAnswer by remember { mutableStateOf("") }
     var score by remember { mutableIntStateOf(0) }
-    var timeLeft by remember(code, session.startedAt) { mutableIntStateOf(30) }
+    fun remainingSeconds() = (30L - (System.currentTimeMillis() - session.startedAt) / 1000L).coerceIn(0L, 30L).toInt()
+    var timeLeft by remember(code, session.startedAt) { mutableIntStateOf(remainingSeconds()) }
+    var stalled by remember(code, session.questionIndex, session.startedAt) { mutableStateOf(false) }
     var answeredPlayers by remember(code, session.startedAt, session.questionIndex) { mutableStateOf(emptySet<String>()) }
     var rematching by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf("") }
@@ -1329,10 +1361,14 @@ private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: Li
     LaunchedEffect(session.questionIndex, session.startedAt, session.status) {
         if (session.status == "playing") {
             while (true) {
-                val elapsed = ((System.currentTimeMillis() - session.startedAt) / 1000L).toInt()
-                timeLeft = (30 - elapsed).coerceIn(0, 30)
+                timeLeft = remainingSeconds()
                 if (timeLeft == 0) break
                 delay(250)
+            }
+            if (global) {
+                delay(6_000)
+                stalled = true
+                onSync()
             }
         }
     }
@@ -1383,9 +1419,14 @@ private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: Li
         return
     }
     if (global && session.questionIndex < firstQuestionIndex) {
-        Text("You’re in!", color = Ink, fontWeight = FontWeight.Black, fontSize = 32.sp, modifier = Modifier.padding(top = 28.dp))
-        Text(if (timeLeft > 0) "You’ll start on the next question. Up to $timeLeft seconds left." else "The next question is starting…",
-            color = Muted, modifier = Modifier.padding(top = 8.dp))
+        Text("QUESTION ${session.questionIndex + 1} / ${session.questions.size}", color = Neon, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 28.dp))
+        Text("0:${timeLeft.toString().padStart(2, '0')}", color = Ink, fontWeight = FontWeight.Black, fontSize = 52.sp)
+        Text(when {
+            stalled -> "Still waiting for the room to advance."
+            timeLeft == 0 -> "Time’s up. Waiting for the next question…"
+            else -> "Time left on this question. You’ll play question ${firstQuestionIndex + 1}."
+        }, color = Muted, modifier = Modifier.padding(top = 8.dp))
+        if (stalled) NrgButton(text = "SYNC ROOM", onClick = onSync, modifier = Modifier.fillMaxWidth().padding(top = 12.dp))
         LinearProgressIndicator(progress = { timeLeft / 30f }, modifier = Modifier.fillMaxWidth().padding(top = 16.dp), color = Neon, trackColor = DarkPurple)
         if (progressionError.isNotBlank()) Text("$progressionError Retrying…", color = Coral, modifier = Modifier.padding(top = 8.dp))
         return
@@ -1414,6 +1455,7 @@ private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: Li
         Spacer(Modifier.height(14.dp)); LinearProgressIndicator(progress = { timeLeft / 30f }, modifier = Modifier.fillMaxWidth().height(8.dp).clip(CircleShape), color = if (timeLeft <= 5) Coral else Neon, trackColor = DarkPurple); Text("$timeLeft seconds remaining", color = if (timeLeft <= 5) Coral else Muted, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 8.dp))
         if (errorMessage.isNotBlank()) Text(errorMessage, color = Coral, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
         if (progressionError.isNotBlank()) Text("$progressionError Retrying…", color = Coral, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+        if (stalled) NrgButton(text = "SYNC ROOM", onClick = onSync, modifier = Modifier.fillMaxWidth().padding(top = 12.dp))
         Spacer(Modifier.height(22.dp)); if (global) Text(if (everyoneAnswered || timeLeft == 0) "Waiting for the next question…" else "The next question starts when everyone answers or time runs out.", color = Muted, fontSize = 12.sp) else if (isHost) NrgButton(text = if (session.questionIndex == session.questions.lastIndex) "FINISH MATCH" else "NEXT QUESTION", onClick = {
             RoomStore.advance(code, session).addOnFailureListener { errorMessage = it.localizedMessage ?: "Could not advance the match." }
         }, modifier = Modifier.fillMaxWidth()) else Text("Waiting for the host to advance the round…", color = Muted, fontSize = 12.sp)
