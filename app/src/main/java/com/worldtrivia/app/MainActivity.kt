@@ -1620,7 +1620,7 @@ private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: Li
         session.questions.isNotEmpty() && (everyoneAnswered || timeLeft == 0)
     LaunchedEffect(code, session.startedAt, session.questionIndex, shouldAdvance) {
         if (shouldAdvance) {
-            delay(2_500)
+            delay(4_000)
             while (true) {
                 progressionError = RoomStore.advance(code, session)
                     .awaitErrorMessage("Could not advance the match.")
@@ -1674,9 +1674,10 @@ private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: Li
         return
     }
     LaunchedEffect(code, session.questionIndex, timeLeft, global) {
-        if (global && timeLeft == 0 && !submitted) {
+        if (timeLeft == 0 && !submitted) {
             submitted = true
             answerCorrect = false
+            if (global) correctAnswer = question.answer
             RoomStore.revealGlobalAnswer(code, session.questionIndex) { answer, error ->
                 if (answer.isNotBlank()) correctAnswer = answer
                 if (!error.isNullOrBlank() && correctAnswer.isBlank()) errorMessage = error

@@ -298,16 +298,16 @@ exports.revealGlobalAnswer = onCall(async (request) => {
   if (!request.auth) throw new HttpsError("unauthenticated", "Sign in to reveal the answer.");
   const roomId = String(request.data?.roomId || "");
   const questionIndex = Number(request.data?.questionIndex);
-  if (!roomId.startsWith("GLOBAL-MIX-") || !Number.isInteger(questionIndex) || questionIndex < 0) {
-    throw new HttpsError("invalid-argument", "Invalid Global Mix question.");
+  if (!roomId || !Number.isInteger(questionIndex) || questionIndex < 0) {
+    throw new HttpsError("invalid-argument", "Invalid room question.");
   }
   const roomRef = db.collection("rooms").doc(roomId);
   const room = await roomRef.get();
-  if (!room.exists || room.get("visibility") !== "global") {
-    throw new HttpsError("not-found", "That Global Mix room is no longer available.");
+  if (!room.exists || !["global", "private"].includes(room.get("visibility"))) {
+    throw new HttpsError("not-found", "That room is no longer available.");
   }
   const player = await roomRef.collection("players").doc(request.auth.uid).get();
-  if (!player.exists) throw new HttpsError("permission-denied", "You are not in that Global Mix room.");
+  if (!player.exists) throw new HttpsError("permission-denied", "You are not in that room.");
   if (Number(room.get("questionIndex") || 0) !== questionIndex) {
     throw new HttpsError("failed-precondition", "That question is no longer active.");
   }
