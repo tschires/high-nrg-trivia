@@ -860,8 +860,9 @@ fun HighNRGTriviaApp() {
         appReady = true
     }
     DisposableEffect(appReady, screen) {
-        MenuMusic.update(context, appReady && screen != "game")
-        onDispose { if (!appReady || screen == "game") MenuMusic.stop() }
+        val menuMusicAllowed = appReady && screen != "game" && screen != "rooms" && screen != "global"
+        MenuMusic.update(context, menuMusicAllowed)
+        onDispose { if (!appReady || screen == "game" || screen == "rooms" || screen == "global") MenuMusic.stop() }
     }
     LaunchedEffect(Unit) {
         while (true) {
