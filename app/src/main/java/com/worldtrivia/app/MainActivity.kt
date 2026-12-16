@@ -142,7 +142,7 @@ private data class AppSettings(val sound: Boolean, val haptics: Boolean)
 private data class ProfilePrivacy(val publicProfile: Boolean, val showAge: Boolean, val showLocation: Boolean, val showBio: Boolean)
 private data class CloudRanking(val uid: String, val name: String, val localPoints: Int, val globalPoints: Int, val totalPoints: Int, val weeklyPoints: Int, val monthlyPoints: Int, val avatar: String)
 private data class MatchRecord(val mode: String, val score: Int, val correct: Int, val total: Int, val createdAt: Long)
-private data class FriendProfile(val uid: String, val name: String, val avatar: String, val matchesPlayed: Int = 0) {
+private data class FriendProfile(val uid: String, val name: String, val avatar: String, val matchesPlayed: Int = 0, val online: Boolean = false) {
     val friendshipLevel: Int get() = (1 + matchesPlayed / 5).coerceAtMost(10)
 }
 private data class FriendRequest(val uid: String, val name: String, val avatar: String)
@@ -434,6 +434,9 @@ private object ProfileCloudStore {
             "publicProfile" to privacy.publicProfile
         ), SetOptions.merge())
     }
+    fun heartbeat(user: FirebaseUser) {
+        db.collection("profiles").document(user.uid).set(mapOf("lastSeenAt" to System.currentTimeMillis()), SetOptions.merge())
+    }
 
     fun recordMatch(user: FirebaseUser, mode: String, score: Int, correct: Int, total: Int) {
         db.collection("profiles").document(user.uid).collection("matches").add(mapOf("mode" to mode, "score" to score, "correct" to correct, "total" to total, "createdAt" to com.google.firebase.firestore.FieldValue.serverTimestamp()))
@@ -494,7 +497,20 @@ private object FriendsStore {
     }
     fun loadFriends(user: FirebaseUser, onComplete: (List<FriendProfile>) -> Unit) {
         db.collection("friends").document(user.uid).collection("list").get()
-            .addOnSuccessListener { snapshot -> onComplete(snapshot.documents.map { FriendProfile(it.id, it.getString("name") ?: "Player", it.getString("avatar") ?: "avatar_neon_runner", it.getLong("matchesPlayed")?.toInt() ?: 0) }) }
+            .addOnSuccessListener { snapshot ->
+                val docs = snapshot.documents
+                if (docs.isEmpty()) { onComplete(emptyList()); return@addOnSuccessListener }
+                val loaded = mutableListOf<FriendProfile>()
+                var remaining = docs.size
+                docs.forEach { friendDoc ->
+                    db.collection("profiles").document(friendDoc.id).get().addOnCompleteListener { task ->
+                        val lastSeen = task.result?.getLong("lastSeenAt") ?: 0L
+                        loaded += FriendProfile(friendDoc.id, friendDoc.getString("name") ?: "Player", friendDoc.getString("avatar") ?: "avatar_neon_runner", friendDoc.getLong("matchesPlayed")?.toInt() ?: 0, System.currentTimeMillis() - lastSeen < 90_000L)
+                        remaining--
+                        if (remaining == 0) onComplete(loaded.sortedByDescending { it.online })
+                    }
+                }
+            }
             .addOnFailureListener { onComplete(emptyList()) }
     }
     fun loadRequests(user: FirebaseUser, onComplete: (List<FriendRequest>) -> Unit) {
@@ -696,6 +712,16 @@ private object RoomStore {
             .addOnFailureListener { onComplete(false, 0, "", it.localizedMessage ?: "Could not submit answer.") }
     }
 
+    fun revealGlobalAnswer(code: String, questionIndex: Int, onComplete: (String, String?) -> Unit) {
+        FirebaseFunctions.getInstance().getHttpsCallable("revealGlobalAnswer")
+            .call(mapOf("roomId" to code, "questionIndex" to questionIndex))
+            .addOnSuccessListener { result ->
+                val data = result.data as? Map<*, *>
+                onComplete(data?.get("correctAnswer")?.toString().orEmpty(), null)
+            }
+            .addOnFailureListener { onComplete("", it.localizedMessage ?: "Could not reveal the answer yet.") }
+    }
+
     fun joinGlobal(name: String, avatar: String, questions: List<Question>, onComplete: (GlobalRoomEntry?, String?) -> Unit) {
         val packed = questions.map { question ->
             mapOf("category" to question.category, "text" to question.text,
@@ -760,6 +786,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun HighNRGTriviaApp() {
     val activity = LocalContext.current as? Activity
+    val signedInUser = FirebaseAuth.getInstance().currentUser
     var appReady by remember { mutableStateOf(false) }
     var screen by remember { mutableStateOf("home") }
     var tab by remember { mutableStateOf("home") }
@@ -773,6 +800,14 @@ fun HighNRGTriviaApp() {
     LaunchedEffect(Unit) {
         delay(4000)
         appReady = true
+    }
+    LaunchedEffect(signedInUser?.uid) {
+        if (signedInUser != null) {
+            while (true) {
+                ProfileCloudStore.heartbeat(signedInUser)
+                delay(30_000)
+            }
+        }
     }
     BackHandler(enabled = appReady && screen != "game") {
         if (screen != "home") {
@@ -1083,7 +1118,7 @@ private fun FriendsScreen(onBack: () -> Unit, onProfile: (String) -> Unit, onRoo
                 if (friends.isEmpty()) item { Text("No friends yet. Search for a player above.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp)) }
                 else items(friends) { friend ->
                     Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
-                        Row(Modifier.fillMaxWidth().clickable { onProfile(friend.uid) }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) { PlayerAvatar(friend.avatar, Modifier.size(38.dp).clip(CircleShape)); Spacer(Modifier.width(10.dp)); Column(Modifier.weight(1f)) { Text(friend.name, color = Ink, fontWeight = FontWeight.Bold); Text("LEVEL ${friend.friendshipLevel} • ${friend.matchesPlayed} shared matches", color = Muted, fontSize = 10.sp) }; Text("READY", color = Neon, fontWeight = FontWeight.Bold, fontSize = 11.sp) }
+                        Row(Modifier.fillMaxWidth().clickable { onProfile(friend.uid) }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) { PlayerAvatar(friend.avatar, Modifier.size(38.dp).clip(CircleShape)); Spacer(Modifier.width(10.dp)); Column(Modifier.weight(1f)) { Text(friend.name, color = Ink, fontWeight = FontWeight.Bold); Text("LEVEL ${friend.friendshipLevel} • ${friend.matchesPlayed} shared matches", color = Muted, fontSize = 10.sp) }; Text(if (friend.online) "● ONLINE" else "○ OFFLINE", color = if (friend.online) Neon else Muted, fontWeight = FontWeight.Bold, fontSize = 10.sp) }
                     }
                 }
             }
@@ -1572,6 +1607,16 @@ private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: Li
     if (question == null) {
         Text("Waiting for the host to start…", color = Muted, modifier = Modifier.padding(top = 32.dp))
         return
+    }
+    LaunchedEffect(code, session.questionIndex, timeLeft, global) {
+        if (global && timeLeft == 0 && !submitted) {
+            submitted = true
+            answerCorrect = false
+            RoomStore.revealGlobalAnswer(code, session.questionIndex) { answer, error ->
+                if (answer.isNotBlank()) correctAnswer = answer
+                if (!error.isNullOrBlank() && correctAnswer.isBlank()) errorMessage = error
+            }
+        }
     }
     Column(Modifier.fillMaxWidth()) {
         Spacer(Modifier.height(22.dp)); Row(verticalAlignment = Alignment.CenterVertically) { Text(if (global) "GLOBAL MIX" else "ROOM $code", color = Neon, fontWeight = FontWeight.Bold, letterSpacing = 1.4.sp, fontSize = 12.sp, modifier = Modifier.weight(1f)); Text("${session.questionIndex + 1} / ${session.questions.size}", color = Muted, fontWeight = FontWeight.Bold); Spacer(Modifier.width(12.dp)); Text("$score pts", color = Ink, fontWeight = FontWeight.Bold) }

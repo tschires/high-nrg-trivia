@@ -27,6 +27,22 @@ exports.notifyFriendRequest = onDocumentCreated("friendRequests/{userId}/incomin
   return null;
 });
 
+exports.notifyRoomInvite = onDocumentCreated("roomInvites/{userId}/inbox/{inviteId}", async (event) => {
+  const invite = event.data?.data() || {};
+  const profile = await db.collection("profiles").doc(event.params.userId).get();
+  const token = profile.get("notificationToken");
+  if (!token) return null;
+  await getMessaging().send({
+    token,
+    notification: {
+      title: "Private game invite",
+      body: `${invite.fromName || "A friend"} invited you to room ${invite.roomCode || event.params.inviteId}.`,
+    },
+    data: { type: "room_invite", roomCode: String(invite.roomCode || event.params.inviteId) },
+  });
+  return null;
+});
+
 exports.acceptFriendRequest = onCall(async (request) => {
   if (!request.auth) throw new HttpsError("unauthenticated", "Sign in to accept friend requests.");
   const fromUid = String(request.data?.fromUid || "");
@@ -276,6 +292,32 @@ exports.joinGlobalMix = onCall(async (request) => {
   batch.set(roomRef.collection("players").doc(uid), { name, avatar, lastSeenAt: Date.now(), firstQuestionIndex: 0 });
   await batch.commit();
   return { roomId, maxPlayers: MAX_GLOBAL_PLAYERS, firstQuestionIndex: 0 };
+});
+
+exports.revealGlobalAnswer = onCall(async (request) => {
+  if (!request.auth) throw new HttpsError("unauthenticated", "Sign in to reveal the answer.");
+  const roomId = String(request.data?.roomId || "");
+  const questionIndex = Number(request.data?.questionIndex);
+  if (!roomId.startsWith("GLOBAL-MIX-") || !Number.isInteger(questionIndex) || questionIndex < 0) {
+    throw new HttpsError("invalid-argument", "Invalid Global Mix question.");
+  }
+  const roomRef = db.collection("rooms").doc(roomId);
+  const room = await roomRef.get();
+  if (!room.exists || room.get("visibility") !== "global") {
+    throw new HttpsError("not-found", "That Global Mix room is no longer available.");
+  }
+  const player = await roomRef.collection("players").doc(request.auth.uid).get();
+  if (!player.exists) throw new HttpsError("permission-denied", "You are not in that Global Mix room.");
+  if (Number(room.get("questionIndex") || 0) !== questionIndex) {
+    throw new HttpsError("failed-precondition", "That question is no longer active.");
+  }
+  const startedAt = Number(room.get("startedAt") || 0);
+  if (Date.now() - startedAt < 29_000) {
+    throw new HttpsError("failed-precondition", "That question is still active.");
+  }
+  const answerKey = await roomRef.collection("answerKeys").doc(String(questionIndex)).get();
+  if (!answerKey.exists) throw new HttpsError("not-found", "The answer is unavailable.");
+  return { correctAnswer: String(answerKey.get("answer") || "") };
 });
 
 exports.leaveGlobalMix = onCall(async (request) => {
