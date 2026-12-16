@@ -151,7 +151,7 @@ private data class AppSettings(val sound: Boolean, val haptics: Boolean, val mus
 private data class ProfilePrivacy(val publicProfile: Boolean, val showAge: Boolean, val showLocation: Boolean, val showBio: Boolean)
 private data class CloudRanking(val uid: String, val name: String, val localPoints: Int, val globalPoints: Int, val totalPoints: Int, val weeklyPoints: Int, val monthlyPoints: Int, val avatar: String)
 private data class MatchRecord(val mode: String, val score: Int, val correct: Int, val total: Int, val createdAt: Long)
-private data class FriendProfile(val uid: String, val name: String, val avatar: String, val matchesPlayed: Int = 0, val online: Boolean = false) {
+private data class FriendProfile(val uid: String, val name: String, val avatar: String, val matchesPlayed: Int = 0, val online: Boolean = false, val sharedPoints: Int = 0) {
     val friendshipLevel: Int get() = (1 + matchesPlayed / 5).coerceAtMost(10)
 }
 private data class FriendRequest(val uid: String, val name: String, val avatar: String)
@@ -181,18 +181,65 @@ private fun shareRoomInvite(context: Context, roomCode: String) {
     context.startActivity(Intent.createChooser(intent, "Share Private Room"))
 }
 
-private fun achievements(stats: PlayerStats): List<Achievement> = listOf(
+private fun achievements(stats: PlayerStats, recentPacks: Set<String> = emptySet()): List<Achievement> = listOf(
     Achievement("FIRST SPARK", "Finish your first match", stats.games >= 1),
     Achievement("BRAIN BUZZ", "Answer 10 questions correctly", stats.correct >= 10),
     Achievement("PERFECT ROUND", "Get every answer right", stats.games > 0 && stats.correct > 0 && stats.correct == stats.answered),
     Achievement("STREAK RUNNER", "Build a 5-game streak", stats.streak >= 5),
-    Achievement("GLOBAL ENERGY", "Earn 500 online points", stats.globalPoints >= 500)
+    Achievement("GLOBAL ENERGY", "Earn 500 online points", stats.globalPoints >= 500),
+    Achievement("MOVIE BUFF", "Finish a Movies pack match", "movies" in recentPacks),
+    Achievement("SCIENCE MASTER", "Finish a Science pack match", "science" in recentPacks)
 )
+
+private fun profileTitle(stats: PlayerStats): String = when {
+    stats.globalPoints >= 1000 -> "GLOBAL POWERHOUSE"
+    stats.correct >= 50 -> "BRAIN BUZZER"
+    stats.games >= 5 -> "REGULAR PLAYER"
+    else -> "ROOKIE SPARK"
+}
 private data class RoomPlayer(val uid: String, val name: String, val avatar: String, val firstQuestionIndex: Int, val points: Int = 0)
 private data class GlobalRoomEntry(val code: String, val firstQuestionIndex: Int)
 private data class PublicRoom(val code: String, val playerCount: Int)
 private data class MultiplayerQuestion(val category: String, val text: String, val answer: String, val source: String)
-private data class RoomSession(val hostUid: String, val status: String, val questionIndex: Int, val startedAt: Long, val questions: List<MultiplayerQuestion>)
+private data class RoomSession(val hostUid: String, val status: String, val questionIndex: Int, val startedAt: Long, val questions: List<MultiplayerQuestion>, val packId: String = "general")
+
+private fun packLabel(id: String): String = when (id) {
+    "movies" -> "Movies"
+    "music" -> "Music"
+    "sports" -> "Sports"
+    "science" -> "Science"
+    "history" -> "History"
+    "gaming" -> "Gaming"
+    else -> "General"
+}
+private fun packIcon(id: String): String = when (id) {
+    "movies" -> "🎬"
+    "music" -> "🎵"
+    "sports" -> "🏆"
+    "science" -> "🧪"
+    "history" -> "🏛️"
+    "gaming" -> "🎮"
+    else -> "⚡"
+}
+private fun packColor(id: String): Color = when (id) {
+    "movies" -> Color(0xFFFF4D8D)
+    "music" -> Color(0xFFB66CFF)
+    "sports" -> Color(0xFFFFA62B)
+    "science" -> Color(0xFF41D9FF)
+    "history" -> Color(0xFFFFD166)
+    "gaming" -> Color(0xFF7CFF6B)
+    else -> Neon
+}
+
+private object PackHistoryStore {
+    private const val PREFS = "high_nrg_pack_history"
+    fun recent(context: Context): List<String> = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("recent", "")
+        ?.split(",")?.filter { it.isNotBlank() }.orEmpty()
+    fun mark(context: Context, id: String) {
+        val values = (listOf(id) + recent(context)).distinct().take(5)
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("recent", values.joinToString(",")).apply()
+    }
+}
 
 private object Feedback {
     private fun play(context: Context, resource: Int, volume: Float) {
@@ -601,7 +648,7 @@ private object FriendsStore {
                 docs.forEach { friendDoc ->
                     db.collection("presence").document(friendDoc.id).get().addOnCompleteListener { task ->
                         val lastSeen = task.result?.getLong("lastSeenAt") ?: 0L
-                        loaded += FriendProfile(friendDoc.id, friendDoc.getString("name") ?: "Player", friendDoc.getString("avatar") ?: "avatar_neon_runner", friendDoc.getLong("matchesPlayed")?.toInt() ?: 0, System.currentTimeMillis() - lastSeen < 90_000L)
+                        loaded += FriendProfile(friendDoc.id, friendDoc.getString("name") ?: "Player", friendDoc.getString("avatar") ?: "avatar_neon_runner", friendDoc.getLong("matchesPlayed")?.toInt() ?: 0, System.currentTimeMillis() - lastSeen < 90_000L, friendDoc.getLong("sharedPoints")?.toInt() ?: 0)
                         remaining--
                         if (remaining == 0) onComplete(loaded.sortedByDescending { it.online })
                     }
@@ -638,15 +685,15 @@ private object FriendsStore {
     }
     fun loadFriendship(user: FirebaseUser, uid: String, onComplete: (FriendProfile?) -> Unit) {
         db.collection("friends").document(user.uid).collection("list").document(uid).get()
-            .addOnSuccessListener { doc -> onComplete(if (doc.exists()) FriendProfile(uid, doc.getString("name") ?: "Player", doc.getString("avatar") ?: "avatar_neon_runner", doc.getLong("matchesPlayed")?.toInt() ?: 0) else null) }
+            .addOnSuccessListener { doc -> onComplete(if (doc.exists()) FriendProfile(uid, doc.getString("name") ?: "Player", doc.getString("avatar") ?: "avatar_neon_runner", doc.getLong("matchesPlayed")?.toInt() ?: 0, false, doc.getLong("sharedPoints")?.toInt() ?: 0) else null) }
             .addOnFailureListener { onComplete(null) }
     }
-    fun recordSharedMatch(user: FirebaseUser, players: List<RoomPlayer>) {
+    fun recordSharedMatch(user: FirebaseUser, players: List<RoomPlayer>, points: Int = 0) {
         players.filter { it.uid != user.uid }.forEach { player ->
             val ref = db.collection("friends").document(user.uid).collection("list").document(player.uid)
             ref.get().addOnSuccessListener { existing ->
                 if (existing.exists()) {
-                    ref.set(mapOf("name" to player.name, "avatar" to player.avatar, "matchesPlayed" to com.google.firebase.firestore.FieldValue.increment(1), "lastPlayedAt" to com.google.firebase.firestore.FieldValue.serverTimestamp()), SetOptions.merge())
+                    ref.set(mapOf("name" to player.name, "avatar" to player.avatar, "matchesPlayed" to com.google.firebase.firestore.FieldValue.increment(1), "sharedPoints" to com.google.firebase.firestore.FieldValue.increment(points.toLong()), "lastPlayedAt" to com.google.firebase.firestore.FieldValue.serverTimestamp()), SetOptions.merge())
                 }
             }
         }
@@ -710,6 +757,12 @@ private object RoomStore {
         db.collection("rooms").document(code).collection("players").document(user.uid).update("lastSeenAt", System.currentTimeMillis())
     }
 
+    fun setPack(code: String, user: FirebaseUser, packId: String, onComplete: (String?) -> Unit) {
+        db.collection("rooms").document(code).update("packId", packId)
+            .addOnSuccessListener { onComplete(null) }
+            .addOnFailureListener { onComplete(friendlyError(it, "Could not update the room pack. Please try again.")) }
+    }
+
     fun claimGlobalHost(code: String, user: FirebaseUser, expectedHost: String): com.google.android.gms.tasks.Task<Void?> {
         val roomRef = db.collection("rooms").document(code)
         return db.runTransaction { transaction ->
@@ -755,7 +808,7 @@ private object RoomStore {
                 val questions = (snapshot.get("questions") as? List<*>)?.mapNotNull { raw ->
                     (raw as? Map<*, *>)?.let { map -> MultiplayerQuestion(map["category"]?.toString() ?: "General", map["text"]?.toString() ?: "", map["answer"]?.toString() ?: "", map["source"]?.toString() ?: "High NRG Trivia") }
                 } ?: emptyList()
-                onSession(RoomSession(snapshot.getString("hostUid") ?: "", snapshot.getString("status") ?: "waiting", snapshot.getLong("questionIndex")?.toInt() ?: 0, snapshot.getLong("startedAt") ?: 0L, questions))
+                onSession(RoomSession(snapshot.getString("hostUid") ?: "", snapshot.getString("status") ?: "waiting", snapshot.getLong("questionIndex")?.toInt() ?: 0, snapshot.getLong("startedAt") ?: 0L, questions, snapshot.getString("packId") ?: "general"))
             }
         }
 
@@ -764,11 +817,11 @@ private object RoomStore {
             onAnswers(snapshot?.documents?.mapNotNull { it.getString("uid") }?.toSet().orEmpty())
         }
 
-    fun start(code: String, user: FirebaseUser, questions: List<Question>, onComplete: (String?) -> Unit) {
+    fun start(code: String, user: FirebaseUser, questions: List<Question>, packId: String = "general", onComplete: (String?) -> Unit) {
         val packed = questions.map { mapOf("category" to it.category, "text" to it.text, "source" to it.source) }
         val roomRef = db.collection("rooms").document(code)
         val batch = db.batch()
-        batch.update(roomRef, mapOf("status" to "playing", "questionIndex" to 0, "startedAt" to System.currentTimeMillis(), "questions" to packed))
+        batch.update(roomRef, mapOf("status" to "playing", "questionIndex" to 0, "startedAt" to System.currentTimeMillis(), "questions" to packed, "packId" to packId))
         questions.forEachIndexed { index, question ->
             batch.set(roomRef.collection("answerKeys").document(index.toString()), mapOf(
                 "answer" to question.answers[question.correct],
@@ -778,8 +831,8 @@ private object RoomStore {
         batch.commit().addOnSuccessListener { onComplete(null) }.addOnFailureListener { onComplete(friendlyError(it, "Could not start the match. Please try again.")) }
     }
 
-    fun rematch(code: String, user: FirebaseUser, questions: List<Question>, onComplete: (String?) -> Unit) {
-        start(code, user, questions, onComplete)
+    fun rematch(code: String, user: FirebaseUser, questions: List<Question>, packId: String = "general", onComplete: (String?) -> Unit) {
+        start(code, user, questions, packId, onComplete)
     }
 
     fun advance(code: String, session: RoomSession): com.google.android.gms.tasks.Task<Void?> {
@@ -1078,6 +1131,7 @@ fun HomeScreen(onPlay: (String) -> Unit, onTab: (String) -> Unit, onSettings: ()
                 }
             }
             Spacer(Modifier.height(12.dp)); NrgButton(text = "CREATE OR JOIN A ROOM", onClick = onRooms, modifier = Modifier.fillMaxWidth())
+            Spacer(Modifier.height(10.dp)); NrgButton(text = "BROWSE QUESTION PACKS", onClick = onPackStore, modifier = Modifier.fillMaxWidth())
             Spacer(Modifier.height(28.dp)); Text("TOP PLAYERS", fontWeight = FontWeight.Bold, color = Muted, fontSize = 12.sp, letterSpacing = 1.4.sp)
             Spacer(Modifier.height(10.dp))
             Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth()) {
@@ -1287,7 +1341,15 @@ private fun FriendsScreen(onBack: () -> Unit, onProfile: (String) -> Unit, onRoo
                         }
                     }
                 }
-                item { Text("YOUR FRIENDS", color = Muted, fontWeight = FontWeight.Bold, fontSize = 12.sp, letterSpacing = 1.2.sp, modifier = Modifier.padding(top = 14.dp)) }
+                if (friends.isNotEmpty()) {
+                    item {
+                        Text("FRIENDS LEADERBOARD", color = Neon, fontWeight = FontWeight.Bold, fontSize = 12.sp, letterSpacing = 1.2.sp, modifier = Modifier.padding(top = 14.dp))
+                        friends.sortedByDescending { it.sharedPoints }.take(3).forEachIndexed { index, friend ->
+                            Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) { Text("#${index + 1}", color = Muted, fontWeight = FontWeight.Black, modifier = Modifier.width(30.dp)); PlayerAvatar(friend.avatar, Modifier.size(28.dp).clip(CircleShape)); Spacer(Modifier.width(8.dp)); Text(friend.name, color = Ink, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f)); Text("${friend.sharedPoints} pts", color = Neon, fontWeight = FontWeight.Bold, fontSize = 11.sp) }
+                        }
+                    }
+                }
+                item { Text("YOUR FRIENDS", color = Muted, fontWeight = FontWeight.Bold, fontSize = 12.sp, letterSpacing = 1.2.sp, modifier = Modifier.padding(top = 18.dp)) }
                 if (friends.isEmpty()) item { Text("No friends yet. Search for a player above.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp)) }
                 else items(friends) { friend ->
                     Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
@@ -1330,7 +1392,7 @@ fun ProfileScreen(onTab: (String) -> Unit, onSettings: () -> Unit, onAvatar: () 
         Spacer(Modifier.height(32.dp)); Row(verticalAlignment = Alignment.CenterVertically) { Text("YOUR PROFILE", color = Neon, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp, modifier = Modifier.weight(1f)); Icon(Icons.Default.Settings, contentDescription = "Settings", tint = Muted, modifier = Modifier.size(22.dp).clickable { onSettings() }) }
         LazyColumn(contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp), modifier = Modifier.weight(1f)) {
             item {
-                Spacer(Modifier.height(18.dp)); Row(verticalAlignment = Alignment.CenterVertically) { PlayerAvatar(avatarId, Modifier.size(96.dp).clip(CircleShape).border(3.dp, Neon, CircleShape).clickable { onAvatar() }); Spacer(Modifier.width(16.dp)); Column { Text(playerName, color = Ink, fontWeight = FontWeight.Black, fontSize = 24.sp); Text("Ready to go global", color = Muted); Text("Tap avatar to change", color = Neon, fontSize = 11.sp, fontWeight = FontWeight.Bold) } }
+                Spacer(Modifier.height(18.dp)); Row(verticalAlignment = Alignment.CenterVertically) { PlayerAvatar(avatarId, Modifier.size(96.dp).clip(CircleShape).border(3.dp, packColor(if (stats.level >= 5) "movies" else "general"), CircleShape).clickable { onAvatar() }); Spacer(Modifier.width(16.dp)); Column { Text(playerName, color = Ink, fontWeight = FontWeight.Black, fontSize = 24.sp); Text(profileTitle(stats), color = Neon, fontWeight = FontWeight.Bold, fontSize = 12.sp); Text("Tap avatar to change", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold) } }
                 OutlinedTextField(value = playerName, onValueChange = { playerName = it }, label = { Text("Player name") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 18.dp), colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Neon, unfocusedBorderColor = Muted, focusedLabelColor = Neon, cursorColor = Neon, focusedTextColor = Ink, unfocusedTextColor = Ink))
                 Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(value = age, onValueChange = { age = it.filter(Char::isDigit).take(3) }, label = { Text("Age") }, singleLine = true, modifier = Modifier.weight(0.35f), colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Neon, unfocusedBorderColor = Muted, focusedLabelColor = Neon, cursorColor = Neon, focusedTextColor = Ink, unfocusedTextColor = Ink))
@@ -1348,7 +1410,7 @@ fun ProfileScreen(onTab: (String) -> Unit, onSettings: () -> Unit, onAvatar: () 
                     Card(Modifier.weight(1f), shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Purple)) { Column(Modifier.padding(16.dp)) { Text("LOCAL", color = Neon, fontWeight = FontWeight.Black, fontSize = 11.sp); Text("${stats.localPoints} pts", color = Ink, fontWeight = FontWeight.Black, fontSize = 20.sp); Text("${stats.localGames} games", color = Muted, fontSize = 11.sp) } }
                     Card(Modifier.weight(1f), shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Purple)) { Column(Modifier.padding(16.dp)) { Text("ONLINE", color = Neon, fontWeight = FontWeight.Black, fontSize = 11.sp); Text("${stats.globalPoints} pts", color = Ink, fontWeight = FontWeight.Black, fontSize = 20.sp); Text("${stats.globalGames} games", color = Muted, fontSize = 11.sp) } }
                 }
-                Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth().padding(top = 14.dp)) { Column(Modifier.padding(horizontal = 18.dp, vertical = 12.dp)) { Text("ACHIEVEMENTS", color = Neon, fontWeight = FontWeight.Black, fontSize = 14.sp, letterSpacing = 1.2.sp); achievements(stats).forEach { achievement -> Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) { Text(if (achievement.unlocked) "✓" else "○", color = if (achievement.unlocked) Neon else Muted, fontWeight = FontWeight.Black, fontSize = 20.sp, modifier = Modifier.width(28.dp)); Column { Text(achievement.title, color = if (achievement.unlocked) Ink else Muted, fontWeight = FontWeight.Bold, fontSize = 12.sp); Text(achievement.detail, color = Muted, fontSize = 11.sp) } } } } }
+                Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth().padding(top = 14.dp)) { Column(Modifier.padding(horizontal = 18.dp, vertical = 12.dp)) { Text("ACHIEVEMENTS", color = Neon, fontWeight = FontWeight.Black, fontSize = 14.sp, letterSpacing = 1.2.sp); achievements(stats, PackHistoryStore.recent(context).toSet()).forEach { achievement -> Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) { Text(if (achievement.unlocked) "✓" else "○", color = if (achievement.unlocked) Neon else Muted, fontWeight = FontWeight.Black, fontSize = 20.sp, modifier = Modifier.width(28.dp)); Column { Text(achievement.title, color = if (achievement.unlocked) Ink else Muted, fontWeight = FontWeight.Bold, fontSize = 12.sp); Text(achievement.detail, color = Muted, fontSize = 11.sp) } } } } }
                 if (accountUser != null) {
                     Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth().padding(top = 14.dp)) {
                         Column(Modifier.padding(horizontal = 18.dp, vertical = 12.dp)) {
@@ -1695,7 +1757,7 @@ fun RoomScreen(onBack: () -> Unit, onAccount: () -> Unit, onGlobalMix: () -> Uni
             Spacer(Modifier.height(18.dp)); NrgButton(text = "TRY AGAIN", onClick = { errorMessage = ""; syncAttempt++ }, modifier = Modifier.fillMaxWidth())
             Spacer(Modifier.height(10.dp)); NrgButton(text = "LEAVE ROOM", onClick = { RoomStore.leave(roomCode ?: "", user); ActiveRoomStore.clear(context); roomCode = null; players = emptyList(); session = null }, modifier = Modifier.fillMaxWidth())
         } else if (session?.status == "playing" || session?.status == "results") {
-            MultiplayerMatchScreen(code = roomCode ?: "", user = user, players = players, session = session ?: RoomSession(user.uid, "waiting", 0, 0L, emptyList()), global = false, onProfile = onProfile, onLeave = { roomCode?.let { RoomStore.leave(it, user) }; ActiveRoomStore.clear(context); roomCode = null; players = emptyList(); session = null })
+            MultiplayerMatchScreen(code = roomCode ?: "", user = user, players = players, session = session ?: RoomSession(user.uid, "waiting", 0, 0L, emptyList()), global = false, onProfile = onProfile, onLeave = { roomCode?.let { RoomStore.leave(it, user) }; ActiveRoomStore.clear(context); roomCode = null; players = emptyList(); session = null }, privatePack = session?.packId ?: selectedPack)
         } else {
             Text("Room ready.", color = Ink, fontWeight = FontWeight.Black, fontSize = 34.sp, modifier = Modifier.padding(top = 22.dp))
             Text("Share this code with your friends.", color = Muted, modifier = Modifier.padding(top = 8.dp))
@@ -1703,16 +1765,17 @@ fun RoomScreen(onBack: () -> Unit, onAccount: () -> Unit, onGlobalMix: () -> Uni
             Text("${players.size} player${if (players.size == 1) "" else "s"} connected", color = Muted, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 22.dp))
             LazyColumn(contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 20.dp), modifier = Modifier.weight(1f).padding(top = 8.dp)) { items(players) { player -> Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable { onProfile(player.uid) }) { Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) { PlayerAvatar(player.avatar, Modifier.size(42.dp).clip(CircleShape)); Spacer(Modifier.width(12.dp)); Text(player.name, color = Ink, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f)); Text("VIEW", color = Neon, fontWeight = FontWeight.Bold, fontSize = 10.sp) } } } }
             if (friends.isNotEmpty()) { Text("INVITE FRIENDS", color = Muted, fontWeight = FontWeight.Bold, fontSize = 12.sp, letterSpacing = 1.2.sp, modifier = Modifier.padding(bottom = 4.dp)); Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) { friends.take(3).forEach { friend -> TextButton(onClick = { FriendsStore.invite(user, friend.uid, roomCode ?: "", context) { errorMessage = it ?: "Invite sent to ${friend.name}." } }) { Text("INVITE ${friend.name.take(10)}", color = Neon, fontWeight = FontWeight.Bold, fontSize = 10.sp) } } } }
+            Text("${packIcon(session?.packId ?: selectedPack)}  PACK: ${packLabel(session?.packId ?: selectedPack)}", color = packColor(session?.packId ?: selectedPack), fontWeight = FontWeight.Black, fontSize = 13.sp, modifier = Modifier.padding(top = 10.dp, bottom = 10.dp))
             if (session?.hostUid == user.uid) {
                 Text("CHOOSE YOUR PACK", color = Muted, fontWeight = FontWeight.Bold, fontSize = 12.sp, letterSpacing = 1.4.sp, modifier = Modifier.padding(top = 4.dp, bottom = 8.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("general" to "General", "movies" to "Movies", "music" to "Music").forEach { (id, label) ->
                         val active = selectedPack == id
-                        Text(label, color = if (active) Black else Muted, fontWeight = FontWeight.Bold, fontSize = 11.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).background(if (active) Neon else Surface).clickable { selectedPack = id }.padding(vertical = 13.dp))
+                        Text("${packIcon(id)} $label", color = if (active) Black else packColor(id), fontWeight = FontWeight.Bold, fontSize = 11.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).background(if (active) Neon else Surface).clickable { selectedPack = id; RoomStore.setPack(roomCode ?: "", user, id) { errorMessage = it ?: "" } }.padding(vertical = 13.dp))
                     }
                 }
                 Text("${selectedPack.replaceFirstChar { it.uppercase() }} pack · 5 questions", color = Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 7.dp, bottom = 10.dp))
-                NrgButton(text = "START ${selectedPack.uppercase()} MATCH", onClick = { RoomStore.start(roomCode ?: "", user, QuestionBank.load(context, selectedPack).take(5)) { errorMessage = it ?: "" } }, modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp))
+                NrgButton(text = "START ${selectedPack.uppercase()} MATCH", onClick = { PackHistoryStore.mark(context, selectedPack); RoomStore.start(roomCode ?: "", user, QuestionBank.load(context, selectedPack).take(5), selectedPack) { errorMessage = it ?: "" } }, modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp))
             }
             Text("The host starts the shared five-question round.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(bottom = 12.dp))
             NrgButton(text = "LEAVE ROOM", onClick = { roomCode?.let { RoomStore.leave(it, user) }; ActiveRoomStore.clear(context); roomCode = null; players = emptyList(); session = null }, modifier = Modifier.fillMaxWidth())
@@ -1722,7 +1785,7 @@ fun RoomScreen(onBack: () -> Unit, onAccount: () -> Unit, onGlobalMix: () -> Uni
 }
 
 @Composable
-private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: List<RoomPlayer>, session: RoomSession, global: Boolean, onProfile: (String) -> Unit, onLeave: () -> Unit, firstQuestionIndex: Int = 0, onSync: () -> Unit = {}, onNextGame: () -> Unit = {}) {
+private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: List<RoomPlayer>, session: RoomSession, global: Boolean, onProfile: (String) -> Unit, onLeave: () -> Unit, firstQuestionIndex: Int = 0, onSync: () -> Unit = {}, onNextGame: () -> Unit = {}, privatePack: String = "general") {
     val context = LocalContext.current
     var typedAnswer by remember { mutableStateOf("") }
     var submitted by remember { mutableStateOf(false) }
@@ -1801,7 +1864,7 @@ private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: Li
             // Private rooms are online matches too, so their points count toward
             // the player's online/overall score just like Global Mix.
             StatsStore.recordOnlineGame(context)
-            FriendsStore.recordSharedMatch(user, players)
+            FriendsStore.recordSharedMatch(user, players, score)
             FirebaseAuth.getInstance().currentUser?.let { ProfileCloudStore.save(context, it); ProfileCloudStore.recordMatch(it, if (global) "global" else "private", score, score / 100, session.questions.size) }
         }
     }
@@ -1827,12 +1890,13 @@ private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: Li
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
             Spacer(Modifier.height(24.dp)); Text("MATCH COMPLETE", color = Neon, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp)
             Text(if (global) "Global Mix" else "Room $code", color = Ink, fontWeight = FontWeight.Black, fontSize = 30.sp, modifier = Modifier.padding(top = 12.dp))
+            Text("${packIcon(if (global) "general" else privatePack)}  ${packLabel(if (global) "general" else privatePack)} PACK", color = packColor(if (global) "general" else privatePack), fontWeight = FontWeight.Bold, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
             Text("Your score", color = Muted, modifier = Modifier.padding(top = 24.dp)); Text(score.toString(), color = Neon, fontWeight = FontWeight.Black, fontSize = 48.sp)
             if (global) {
                 Text("Next Global Mix starts in ${nextGameSeconds}s", color = Muted, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 18.dp))
                 Spacer(Modifier.height(12.dp)); NrgButton(text = "JOIN NEXT GAME", onClick = onNextGame, modifier = Modifier.fillMaxWidth())
             } else if (isHost) {
-                Spacer(Modifier.height(24.dp)); NrgButton(text = if (rematching) "STARTING…" else "REMATCH", enabled = !rematching, onClick = { rematching = true; RoomStore.rematch(code, user, QuestionBank.load(context, "general").take(5)) { errorMessage = it ?: ""; rematching = false } }, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(24.dp)); NrgButton(text = if (rematching) "STARTING…" else "REMATCH", enabled = !rematching, onClick = { rematching = true; PackHistoryStore.mark(context, privatePack); RoomStore.rematch(code, user, QuestionBank.load(context, privatePack).take(5), privatePack) { errorMessage = it ?: ""; rematching = false } }, modifier = Modifier.fillMaxWidth())
             }
             if (!global && isHost) Spacer(Modifier.height(10.dp)); NrgButton(text = "LEAVE MATCH", onClick = onLeave, modifier = Modifier.fillMaxWidth())
         }
@@ -1968,17 +2032,28 @@ fun SettingsScreen(onBack: () -> Unit) {
 
 @Composable
 fun PackStoreScreen(onBack: () -> Unit) {
-    val packs = listOf("general" to ("General Knowledge" to "4,000 questions"), "movies" to ("Movies" to "10,000 questions"), "music" to ("Music" to "10,000 questions"), "history" to ("History" to "Coming soon"), "sports" to ("Sports" to "Coming soon"), "science" to ("Science" to "Coming soon"))
+    val context = LocalContext.current
+    val packs = listOf("general", "movies", "music", "history", "sports", "science", "gaming")
+    val recent = PackHistoryStore.recent(context)
     Column(Modifier.fillMaxSize().padding(horizontal = 22.dp)) {
         Spacer(Modifier.height(32.dp)); Row(verticalAlignment = Alignment.CenterVertically) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Ink, modifier = Modifier.size(24.dp).clickable { onBack() }); Spacer(Modifier.width(14.dp)); Text("PACK STORE", color = Neon, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp) }
-        Text("Choose your energy.", color = Ink, fontWeight = FontWeight.Black, fontSize = 34.sp, lineHeight = 38.sp, modifier = Modifier.padding(top = 22.dp)); Text("Download new worlds of questions as they arrive.", color = Muted, modifier = Modifier.padding(top = 8.dp))
+        Text("Choose your energy.", color = Ink, fontWeight = FontWeight.Black, fontSize = 34.sp, lineHeight = 38.sp, modifier = Modifier.padding(top = 22.dp)); Text("Pick a pack for local play or private rooms.", color = Muted, modifier = Modifier.padding(top = 8.dp))
         LazyColumn(contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp), modifier = Modifier.padding(top = 18.dp)) {
-            items(packs) { (id, info) ->
-                val available = info.second != "Coming soon"
-                Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = if (available) Surface else DarkPurple), modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-                    Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text(info.first, color = Ink, fontWeight = FontWeight.Bold, fontSize = 17.sp); Text(info.second, color = Muted, fontSize = 12.sp) }; Text(if (available) "INSTALLED" else "COMING SOON", color = if (available) Neon else Muted, fontWeight = FontWeight.Black, fontSize = 11.sp) }
-                }
-            }
+            if (recent.isNotEmpty()) item { Text("RECENTLY PLAYED", color = Neon, fontWeight = FontWeight.Bold, fontSize = 12.sp, letterSpacing = 1.3.sp, modifier = Modifier.padding(bottom = 4.dp)) }
+            if (recent.isNotEmpty()) items(recent) { id -> PackStoreCard(id, id in packs) }
+            item { Text("ALL PACKS", color = Muted, fontWeight = FontWeight.Bold, fontSize = 12.sp, letterSpacing = 1.3.sp, modifier = Modifier.padding(top = 14.dp, bottom = 4.dp)) }
+            items(packs) { id -> PackStoreCard(id, id in packs) }
+        }
+    }
+}
+
+@Composable
+private fun PackStoreCard(id: String, available: Boolean) {
+    Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = if (available) Surface else DarkPurple), modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(packIcon(id), fontSize = 24.sp); Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) { Text(packLabel(id), color = Ink, fontWeight = FontWeight.Bold, fontSize = 17.sp); Text(if (available) "Ready to play" else "Coming soon", color = Muted, fontSize = 12.sp) }
+            Text(if (available) "READY" else "SOON", color = if (available) packColor(id) else Muted, fontWeight = FontWeight.Black, fontSize = 11.sp)
         }
     }
 }
@@ -1986,6 +2061,7 @@ fun PackStoreScreen(onBack: () -> Unit) {
 @Composable
 fun ResultsScreen(score: Int, correct: Int, total: Int, mode: String, onReplay: () -> Unit, onHome: () -> Unit) {
     val context = LocalContext.current
+    val statsBeforeSave = StatsStore.read(context)
     LaunchedEffect(score, correct, total) {
         StatsStore.record(context, score, correct, total, mode)
         SeasonStore.add(context, score)
@@ -1997,7 +2073,7 @@ fun ResultsScreen(score: Int, correct: Int, total: Int, mode: String, onReplay: 
         Spacer(Modifier.height(28.dp)); Box(Modifier.size(140.dp).clip(CircleShape).background(Neon), contentAlignment = Alignment.Center) { Text(score.toString(), color = Black, fontWeight = FontWeight.Black, fontSize = 42.sp) }
         Text("POINTS", color = Muted, fontWeight = FontWeight.Bold, fontSize = 12.sp, letterSpacing = 1.5.sp)
         Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth().padding(top = 26.dp)) { Row(Modifier.padding(20.dp), horizontalArrangement = Arrangement.SpaceEvenly) { Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) { Text("$correct / $total", color = Neon, fontWeight = FontWeight.Black, fontSize = 22.sp); Text("Correct", color = Muted, fontSize = 12.sp) }; Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) { Text("${if (total == 0) 0 else correct * 100 / total}%", color = Neon, fontWeight = FontWeight.Black, fontSize = 22.sp); Text("Accuracy", color = Muted, fontSize = 12.sp) } } }
-        Spacer(Modifier.height(14.dp)); Text("+${correct * 100} XP earned", color = Neon, fontWeight = FontWeight.Bold); Text("Your points were saved to your profile.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+        Spacer(Modifier.height(14.dp)); Text("+${correct * 100} XP earned", color = Neon, fontWeight = FontWeight.Bold); Text("Streak: ${statsBeforeSave.streak + 1} • Rank progress updated", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp)); Text("Friendship XP is earned in multiplayer matches.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
         Spacer(Modifier.weight(1f)); NrgButton(text = "PLAY AGAIN", onClick = onReplay, modifier = Modifier.fillMaxWidth()); Spacer(Modifier.height(10.dp)); NrgButton(text = "RETURN TO MAIN MENU", onClick = onHome, modifier = Modifier.fillMaxWidth()); Spacer(Modifier.height(24.dp))
     }
 }
@@ -2018,6 +2094,7 @@ fun GameScreen(pack: String, onBack: () -> Unit, onFinish: (Int, Int, Int) -> Un
     var timeLeft by remember { mutableIntStateOf(30) }
 
     LaunchedEffect(pack) {
+        PackHistoryStore.mark(context, pack)
         while (loadingProgress < 0.9f) {
             delay(120)
             loadingProgress = (loadingProgress + 0.025f).coerceAtMost(0.9f)

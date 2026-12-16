@@ -1,0 +1,10 @@
+[
+  {"category":"History","question":"Who was the first president of the United States?","answer":"George Washington","acceptedAnswers":["Washington"]},
+  {"category":"History","question":"Which civilization built Machu Picchu?","answer":"The Inca","acceptedAnswers":["Inca"]},
+  {"category":"History","question":"What wall fell in Germany in 1989?","answer":"The Berlin Wall","acceptedAnswers":["Berlin Wall"]},
+  {"category":"History","question":"Which ancient people built the pyramids at Giza?","answer":"The Egyptians","acceptedAnswers":["Egyptians"]},
+  {"category":"History","question":"Who wrote the Declaration of Independence?","answer":"Thomas Jefferson","acceptedAnswers":["Jefferson"]},
+  {"category":"History","question":"The Renaissance began in which country?","answer":"Italy","acceptedAnswers":[]},
+  {"category":"History","question":"Which ship sank on its maiden voyage in 1912?","answer":"Titanic","acceptedAnswers":["The Titanic"]},
+  {"category":"History","question":"What empire was ruled by Julius Caesar?","answer":"Rome","acceptedAnswers":["Roman Empire"]}
+]

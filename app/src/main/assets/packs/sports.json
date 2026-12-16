@@ -1,0 +1,10 @@
+[
+  {"category":"Sports","question":"How many players are on the field for one soccer team?","answer":"11","acceptedAnswers":["eleven"]},
+  {"category":"Sports","question":"Which sport uses a puck?","answer":"Ice hockey","acceptedAnswers":["hockey"]},
+  {"category":"Sports","question":"How many bases are on a baseball diamond?","answer":"4","acceptedAnswers":["four"]},
+  {"category":"Sports","question":"What color jersey does the Tour de France leader wear?","answer":"Yellow","acceptedAnswers":["yellow jersey"]},
+  {"category":"Sports","question":"How many points is a touchdown worth before any extra play?","answer":"6","acceptedAnswers":["six"]},
+  {"category":"Sports","question":"In tennis, what word means zero?","answer":"Love","acceptedAnswers":[]},
+  {"category":"Sports","question":"Which country hosted the first modern Olympic Games?","answer":"Greece","acceptedAnswers":["greek"]},
+  {"category":"Sports","question":"What sport is played at Wimbledon?","answer":"Tennis","acceptedAnswers":[]}
+]

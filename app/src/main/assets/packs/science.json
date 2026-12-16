@@ -1,0 +1,10 @@
+[
+  {"category":"Science","question":"What planet is known as the Red Planet?","answer":"Mars","acceptedAnswers":[]},
+  {"category":"Science","question":"What gas do plants absorb from the atmosphere?","answer":"Carbon dioxide","acceptedAnswers":["co2"]},
+  {"category":"Science","question":"What is H2O commonly called?","answer":"Water","acceptedAnswers":[]},
+  {"category":"Science","question":"How many bones are in the adult human body?","answer":"206","acceptedAnswers":[]},
+  {"category":"Science","question":"What force keeps planets in orbit?","answer":"Gravity","acceptedAnswers":[]},
+  {"category":"Science","question":"What is the center of an atom called?","answer":"Nucleus","acceptedAnswers":[]},
+  {"category":"Science","question":"What is the largest organ of the human body?","answer":"Skin","acceptedAnswers":[]},
+  {"category":"Science","question":"What process lets plants turn light into energy?","answer":"Photosynthesis","acceptedAnswers":[]}
+]

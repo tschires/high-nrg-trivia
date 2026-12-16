@@ -1,0 +1,10 @@
+[
+  {"category":"Gaming","question":"What is Mario's brother called?","answer":"Luigi","acceptedAnswers":[]},
+  {"category":"Gaming","question":"Which game features the blocks called Creepers?","answer":"Minecraft","acceptedAnswers":[]},
+  {"category":"Gaming","question":"What is the name of Link's princess?","answer":"Zelda","acceptedAnswers":[]},
+  {"category":"Gaming","question":"Which company makes the PlayStation?","answer":"Sony","acceptedAnswers":[]},
+  {"category":"Gaming","question":"What color is Sonic the Hedgehog?","answer":"Blue","acceptedAnswers":[]},
+  {"category":"Gaming","question":"Which game series includes Master Chief?","answer":"Halo","acceptedAnswers":[]},
+  {"category":"Gaming","question":"What is the main currency in Fortnite?","answer":"V-Bucks","acceptedAnswers":["Vbucks"]},
+  {"category":"Gaming","question":"Which Nintendo console used interchangeable cartridges and controllers?","answer":"Nintendo Switch","acceptedAnswers":["Switch"]}
+]
