@@ -104,16 +104,27 @@ private val Coral = Neon
 
 data class Question(val category: String, val text: String, val answers: List<String>, val correct: Int, val source: String)
 private data class RawQuestion(val category: String, val text: String, val answer: String, val source: String)
-private data class PlayerStats(val localGames: Int, val localPoints: Int, val localCorrect: Int, val localAnswered: Int, val globalGames: Int, val globalPoints: Int, val globalCorrect: Int, val globalAnswered: Int, val streak: Int) {
+private data class PlayerStats(val localGames: Int, val localPoints: Int, val localCorrect: Int, val localAnswered: Int, val globalGames: Int, val globalPoints: Int, val globalCorrect: Int, val globalAnswered: Int, val streak: Int, val xp: Int) {
     val games: Int get() = localGames + globalGames
     val points: Int get() = localPoints + globalPoints
     val correct: Int get() = localCorrect + globalCorrect
     val answered: Int get() = localAnswered + globalAnswered
+    val level: Int get() = (xp / 1000) + 1
+    val levelProgress: Float get() = (xp % 1000) / 1000f
 }
 private data class AppSettings(val sound: Boolean, val haptics: Boolean)
 private data class ProfilePrivacy(val publicProfile: Boolean, val showAge: Boolean, val showLocation: Boolean, val showBio: Boolean)
 private data class CloudRanking(val uid: String, val name: String, val localPoints: Int, val globalPoints: Int, val totalPoints: Int, val avatar: String)
 private data class MatchRecord(val mode: String, val score: Int, val correct: Int, val total: Int, val createdAt: Long)
+private data class Achievement(val title: String, val detail: String, val unlocked: Boolean)
+
+private fun achievements(stats: PlayerStats): List<Achievement> = listOf(
+    Achievement("FIRST SPARK", "Finish your first match", stats.games >= 1),
+    Achievement("BRAIN BUZZ", "Answer 10 questions correctly", stats.correct >= 10),
+    Achievement("PERFECT ROUND", "Get every answer right", stats.games > 0 && stats.correct > 0 && stats.correct == stats.answered),
+    Achievement("STREAK RUNNER", "Build a 5-game streak", stats.streak >= 5),
+    Achievement("GLOBAL ENERGY", "Earn 500 online points", stats.globalPoints >= 500)
+)
 private data class RoomPlayer(val uid: String, val name: String, val avatar: String)
 private data class PublicRoom(val code: String, val playerCount: Int)
 private data class MultiplayerQuestion(val category: String, val text: String, val answer: String, val source: String)
@@ -169,12 +180,13 @@ private object StatsStore {
     fun read(context: Context): PlayerStats {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val hasSplitStats = prefs.contains("local_points") || prefs.contains("global_points")
-        return if (hasSplitStats) PlayerStats(prefs.getInt("local_games", 0), prefs.getInt("local_points", 0), prefs.getInt("local_correct", 0), prefs.getInt("local_answered", 0), prefs.getInt("global_games", 0), prefs.getInt("global_points", 0), prefs.getInt("global_correct", 0), prefs.getInt("global_answered", 0), prefs.getInt("streak", 0))
-        else PlayerStats(prefs.getInt("games", 0), prefs.getInt("points", 0), prefs.getInt("correct", 0), prefs.getInt("answered", 0), 0, 0, 0, 0, prefs.getInt("streak", 0))
+        return if (hasSplitStats) PlayerStats(prefs.getInt("local_games", 0), prefs.getInt("local_points", 0), prefs.getInt("local_correct", 0), prefs.getInt("local_answered", 0), prefs.getInt("global_games", 0), prefs.getInt("global_points", 0), prefs.getInt("global_correct", 0), prefs.getInt("global_answered", 0), prefs.getInt("streak", 0), prefs.getInt("xp", 0))
+        else PlayerStats(prefs.getInt("games", 0), prefs.getInt("points", 0), prefs.getInt("correct", 0), prefs.getInt("answered", 0), 0, 0, 0, 0, prefs.getInt("streak", 0), prefs.getInt("points", 0))
     }
     fun record(context: Context, score: Int, correct: Int, total: Int, mode: String = "local") {
         val old = read(context)
         val local = mode == "local"
+        val earnedXp = score + (correct * 25) + if (correct == total && total > 0) 100 else 0
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putInt("local_games", old.localGames + if (local) 1 else 0)
             .putInt("local_points", old.localPoints + if (local) score else 0)
@@ -185,6 +197,7 @@ private object StatsStore {
             .putInt("global_correct", old.globalCorrect + if (local) 0 else correct)
             .putInt("global_answered", old.globalAnswered + if (local) 0 else total)
             .putInt("streak", old.streak + 1)
+            .putInt("xp", old.xp + earnedXp)
             .apply()
     }
     fun replace(context: Context, stats: PlayerStats) {
@@ -198,6 +211,7 @@ private object StatsStore {
             .putInt("global_correct", stats.globalCorrect)
             .putInt("global_answered", stats.globalAnswered)
             .putInt("streak", stats.streak)
+            .putInt("xp", stats.xp)
             .apply()
     }
 }
@@ -304,6 +318,8 @@ private object ProfileCloudStore {
             "globalCorrect" to stats.globalCorrect,
             "globalAnswered" to stats.globalAnswered,
             "streak" to stats.streak,
+            "xp" to stats.xp,
+            "level" to stats.level,
             "publicProfile" to privacy.publicProfile,
             "showAge" to privacy.showAge,
             "showLocation" to privacy.showLocation,
@@ -333,7 +349,7 @@ private object ProfileCloudStore {
             val avatar = snapshot.getString("avatar") ?: ProfileStore.avatar(context)
             ProfileStore.saveAvatar(context, avatar)
             val localPoints = snapshot.getLong("localPoints")?.toInt() ?: snapshot.getLong("points")?.toInt() ?: 0
-            StatsStore.replace(context, PlayerStats(snapshot.getLong("localGames")?.toInt() ?: snapshot.getLong("games")?.toInt() ?: 0, localPoints, snapshot.getLong("localCorrect")?.toInt() ?: snapshot.getLong("correct")?.toInt() ?: 0, snapshot.getLong("localAnswered")?.toInt() ?: snapshot.getLong("answered")?.toInt() ?: 0, snapshot.getLong("globalGames")?.toInt() ?: 0, snapshot.getLong("globalPoints")?.toInt() ?: 0, snapshot.getLong("globalCorrect")?.toInt() ?: 0, snapshot.getLong("globalAnswered")?.toInt() ?: 0, snapshot.getLong("streak")?.toInt() ?: 0))
+            StatsStore.replace(context, PlayerStats(snapshot.getLong("localGames")?.toInt() ?: snapshot.getLong("games")?.toInt() ?: 0, localPoints, snapshot.getLong("localCorrect")?.toInt() ?: snapshot.getLong("correct")?.toInt() ?: 0, snapshot.getLong("localAnswered")?.toInt() ?: snapshot.getLong("answered")?.toInt() ?: 0, snapshot.getLong("globalGames")?.toInt() ?: 0, snapshot.getLong("globalPoints")?.toInt() ?: 0, snapshot.getLong("globalCorrect")?.toInt() ?: 0, snapshot.getLong("globalAnswered")?.toInt() ?: 0, snapshot.getLong("streak")?.toInt() ?: 0, snapshot.getLong("xp")?.toInt() ?: localPoints))
             PrivacyStore.setPublicProfile(context, snapshot.getBoolean("publicProfile") ?: true)
             PrivacyStore.setShowAge(context, snapshot.getBoolean("showAge") ?: false)
             PrivacyStore.setShowLocation(context, snapshot.getBoolean("showLocation") ?: false)
@@ -777,7 +793,9 @@ fun ProfileScreen(onTab: (String) -> Unit, onSettings: () -> Unit, onAvatar: () 
                 NrgButton(text = "SAVE PROFILE", onClick = { ProfileStore.saveProfile(context, playerName, age, location, bio); accountUser?.let { ProfileCloudStore.save(context, it, avatarId) } }, modifier = Modifier.fillMaxWidth().padding(top = 10.dp))
                 NrgButton(text = if (FirebaseAuth.getInstance().currentUser == null) "CREATE PLAYER ACCOUNT" else "MANAGE PLAYER ACCOUNT", onClick = onAccount, modifier = Modifier.fillMaxWidth().padding(top = 10.dp))
                 Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Purple), modifier = Modifier.fillMaxWidth().padding(top = 24.dp)) { Column(Modifier.padding(20.dp)) { Text("CURRENT STREAK", color = Neon, fontWeight = FontWeight.Bold, fontSize = 11.sp); Text("${stats.streak} games", color = Ink, fontWeight = FontWeight.Black, fontSize = 32.sp); Text("Keep playing to build your streak.", color = Muted); LinearProgressIndicator(progress = { (stats.streak.coerceAtMost(10) / 10f) }, modifier = Modifier.fillMaxWidth().padding(top = 14.dp).height(8.dp).clip(CircleShape), color = Neon, trackColor = DarkPurple) } }
+                Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth().padding(top = 14.dp)) { Column(Modifier.padding(18.dp)) { Row(verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text("PLAYER LEVEL", color = Neon, fontWeight = FontWeight.Black, fontSize = 12.sp); Text("LEVEL ${stats.level}", color = Ink, fontWeight = FontWeight.Black, fontSize = 28.sp); Text("${stats.xp} XP", color = Muted, fontSize = 12.sp) }; Text("${(stats.levelProgress * 100).toInt()}%", color = Neon, fontWeight = FontWeight.Black, fontSize = 20.sp) }; LinearProgressIndicator(progress = { stats.levelProgress }, modifier = Modifier.fillMaxWidth().padding(top = 12.dp).height(8.dp).clip(CircleShape), color = Neon, trackColor = DarkPurple) } }
                 Row(Modifier.fillMaxWidth().padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) { listOf(stats.points.toString() to "Total points", (if (stats.answered == 0) 0 else stats.correct * 100 / stats.answered).toString() + "%" to "Accuracy").forEach { (value, label) -> Card(Modifier.weight(1f), shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Surface)) { Column(Modifier.padding(16.dp)) { Text(value, color = Neon, fontWeight = FontWeight.Black, fontSize = 22.sp); Text(label, color = Muted, fontSize = 11.sp) } } } }
+                Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth().padding(top = 14.dp)) { Column(Modifier.padding(horizontal = 18.dp, vertical = 12.dp)) { Text("ACHIEVEMENTS", color = Neon, fontWeight = FontWeight.Black, fontSize = 14.sp, letterSpacing = 1.2.sp); achievements(stats).forEach { achievement -> Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) { Text(if (achievement.unlocked) "✓" else "○", color = if (achievement.unlocked) Neon else Muted, fontWeight = FontWeight.Black, fontSize = 20.sp, modifier = Modifier.width(28.dp)); Column { Text(achievement.title, color = if (achievement.unlocked) Ink else Muted, fontWeight = FontWeight.Bold, fontSize = 12.sp); Text(achievement.detail, color = Muted, fontSize = 11.sp) } } } } }
                 if (accountUser != null) {
                     Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth().padding(top = 14.dp)) {
                         Column(Modifier.padding(horizontal = 18.dp, vertical = 12.dp)) {
