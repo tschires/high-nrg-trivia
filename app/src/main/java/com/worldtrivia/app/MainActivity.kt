@@ -1,12 +1,14 @@
 package com.worldtrivia.app
 
 import android.app.Activity
+import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Bundle
+import android.os.Build
 import android.view.HapticFeedbackConstants
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -93,6 +95,7 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.functions.FirebaseFunctions
 import com.google.firebase.perf.FirebasePerformance
+import com.google.firebase.messaging.FirebaseMessaging
 import com.google.android.gms.auth.api.signin.GoogleSignIn
 import com.google.android.gms.auth.api.signin.GoogleSignInOptions
 import kotlinx.coroutines.Dispatchers
@@ -732,7 +735,13 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         FirebaseCrashlytics.getInstance().setCrashlyticsCollectionEnabled(true)
         FirebasePerformance.getInstance().isPerformanceCollectionEnabled = true
-        FirebaseAuth.getInstance().currentUser?.uid?.let { uid ->
+        FirebaseAuth.getInstance().currentUser?.let { user ->
+            val db = FirebaseFirestore.getInstance()
+            FirebaseMessaging.getInstance().token.addOnSuccessListener { token ->
+                db.collection("profiles").document(user.uid).set(mapOf("notificationToken" to token), SetOptions.merge())
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1001)
+            val uid = user.uid
             FirebaseCrashlytics.getInstance().setUserId(uid)
         }
         setContent { HighNRGTriviaApp() }

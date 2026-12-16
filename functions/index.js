@@ -1,6 +1,8 @@
 const { onCall, HttpsError } = require("firebase-functions/v2/https");
+const { onDocumentCreated } = require("firebase-functions/v2/firestore");
 const { initializeApp } = require("firebase-admin/app");
 const { getFirestore, FieldValue } = require("firebase-admin/firestore");
+const { getMessaging } = require("firebase-admin/messaging");
 
 initializeApp();
 const db = getFirestore();
@@ -8,6 +10,22 @@ const MAX_GLOBAL_PLAYERS = 25;
 const GLOBAL_MATCH_QUESTIONS = 100;
 const LEGACY_GLOBAL_MATCH_QUESTIONS = 5;
 const PLAYER_TIMEOUT_MS = 90_000;
+
+exports.notifyFriendRequest = onDocumentCreated("friendRequests/{userId}/incoming/{fromUid}", async (event) => {
+  const request = event.data?.data() || {};
+  const profile = await db.collection("profiles").doc(event.params.userId).get();
+  const token = profile.get("notificationToken");
+  if (!token) return null;
+  await getMessaging().send({
+    token,
+    notification: {
+      title: "New friend request",
+      body: `${request.fromName || "A player"} wants to be your friend on High NRG Trivia.`,
+    },
+    data: { type: "friend_request", fromUid: event.params.fromUid },
+  });
+  return null;
+});
 
 function normalize(value) {
   return String(value || "")
