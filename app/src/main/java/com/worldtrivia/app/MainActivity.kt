@@ -814,12 +814,10 @@ fun HighNRGTriviaApp() {
         delay(4000)
         appReady = true
     }
-    LaunchedEffect(signedInUser?.uid) {
-        if (signedInUser != null) {
-            while (true) {
-                ProfileCloudStore.heartbeat(signedInUser)
-                delay(30_000)
-            }
+    LaunchedEffect(Unit) {
+        while (true) {
+            FirebaseAuth.getInstance().currentUser?.let { ProfileCloudStore.heartbeat(it) }
+            delay(30_000)
         }
     }
     BackHandler(enabled = appReady && screen != "game") {
@@ -1087,7 +1085,16 @@ private fun FriendsScreen(onBack: () -> Unit, onProfile: (String) -> Unit, onRoo
     var requests by remember { mutableStateOf<List<FriendRequest>>(emptyList()) }
     var invites by remember { mutableStateOf<List<RoomInvite>>(emptyList()) }
     var message by remember { mutableStateOf("") }
-    LaunchedEffect(user?.uid) { user?.let { FriendsStore.loadFriends(it) { friends = it }; FriendsStore.loadRequests(it) { requests = it }; FriendsStore.loadInvites(it) { invites = it } } }
+    LaunchedEffect(user?.uid) {
+        if (user != null) {
+            while (true) {
+                FriendsStore.loadFriends(user) { friends = it }
+                FriendsStore.loadRequests(user) { requests = it }
+                FriendsStore.loadInvites(user) { invites = it }
+                delay(10_000)
+            }
+        }
+    }
     Column(Modifier.fillMaxSize().padding(horizontal = 22.dp)) {
         Spacer(Modifier.height(32.dp)); Row(verticalAlignment = Alignment.CenterVertically) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Ink, modifier = Modifier.size(24.dp).clickable { onBack() }); Spacer(Modifier.width(14.dp)); Text("FRIENDS & INVITES", color = Neon, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp) }
         if (user == null) {
