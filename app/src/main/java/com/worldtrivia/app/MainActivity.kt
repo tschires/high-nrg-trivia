@@ -86,6 +86,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.OAuthProvider
 import com.google.firebase.crashlytics.FirebaseCrashlytics
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
@@ -142,6 +143,16 @@ private data class FriendRequest(val uid: String, val name: String, val avatar: 
 private data class RoomInvite(val code: String, val fromName: String)
 private data class PublicProfile(val uid: String, val name: String, val avatar: String, val age: String, val location: String, val bio: String, val points: Int, val level: Int)
 private data class Achievement(val title: String, val detail: String, val unlocked: Boolean)
+
+private fun shareProfile(context: Context, uid: String, name: String) {
+    val link = "https://high-nrg-trivia.web.app/join?player=$uid"
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_SUBJECT, "Join me on High NRG Trivia")
+        putExtra(Intent.EXTRA_TEXT, "Play High NRG Trivia with $name! Join here: $link")
+    }
+    context.startActivity(Intent.createChooser(intent, "Share High NRG Trivia"))
+}
 
 private fun achievements(stats: PlayerStats): List<Achievement> = listOf(
     Achievement("FIRST SPARK", "Finish your first match", stats.games >= 1),
@@ -1117,6 +1128,7 @@ fun ProfileScreen(onTab: (String) -> Unit, onSettings: () -> Unit, onAvatar: () 
 
 @Composable
 fun AuthScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
     val auth = remember { FirebaseAuth.getInstance() }
     var isSignUp by remember { mutableStateOf(true) }
     var email by remember { mutableStateOf("") }
@@ -1150,11 +1162,28 @@ fun AuthScreen(onBack: () -> Unit) {
                         val task = if (isSignUp) auth.createUserWithEmailAndPassword(email.trim(), password) else auth.signInWithEmailAndPassword(email.trim(), password)
                         task.addOnCompleteListener { result ->
                             busy = false
-                            if (result.isSuccessful) onBack() else errorMessage = result.exception?.localizedMessage ?: "Account action failed."
+                            if (result.isSuccessful) {
+                                PrivacyStore.setPublicProfile(context, true)
+                                FirebaseAuth.getInstance().currentUser?.let { ProfileCloudStore.save(context, it) }
+                                onBack()
+                            } else errorMessage = result.exception?.localizedMessage ?: "Account action failed."
                         }
                     }
                 }
             }, modifier = Modifier.fillMaxWidth())
+            Text("OR CONTINUE WITH", color = Muted, fontWeight = FontWeight.Bold, fontSize = 11.sp, letterSpacing = 1.2.sp, modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 18.dp))
+            OutlinedButton(onClick = {
+                busy = true
+                auth.startActivityForSignInWithProvider(context as Activity, OAuthProvider.newBuilder("google.com").build())
+                    .addOnSuccessListener { PrivacyStore.setPublicProfile(context, true); ProfileCloudStore.save(context, auth.currentUser!!); onBack() }
+                    .addOnFailureListener { busy = false; errorMessage = it.localizedMessage ?: "Google sign-in is not enabled yet." }
+            }, enabled = !busy, modifier = Modifier.fillMaxWidth().padding(top = 8.dp), colors = ButtonDefaults.outlinedButtonColors(contentColor = Ink)) { Text("CONTINUE WITH GOOGLE", fontWeight = FontWeight.Bold) }
+            OutlinedButton(onClick = {
+                busy = true
+                auth.startActivityForSignInWithProvider(context as Activity, OAuthProvider.newBuilder("facebook.com").build())
+                    .addOnSuccessListener { PrivacyStore.setPublicProfile(context, true); ProfileCloudStore.save(context, auth.currentUser!!); onBack() }
+                    .addOnFailureListener { busy = false; errorMessage = it.localizedMessage ?: "Facebook sign-in is not enabled yet." }
+            }, enabled = !busy, modifier = Modifier.fillMaxWidth().padding(top = 8.dp), colors = ButtonDefaults.outlinedButtonColors(contentColor = Ink)) { Text("CONTINUE WITH FACEBOOK", fontWeight = FontWeight.Bold) }
             TextButton(onClick = { isSignUp = !isSignUp; errorMessage = "" }, modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp)) { Text(if (isSignUp) "Already have an account? Sign in" else "Need an account? Create one", color = Neon, fontWeight = FontWeight.Bold) }
         }
         Spacer(Modifier.weight(1f)); Text("Accounts are protected by Firebase Authentication.", color = Muted, fontSize = 12.sp); Spacer(Modifier.height(24.dp))
@@ -1223,6 +1252,7 @@ private fun PublicProfileScreen(uid: String, onBack: () -> Unit) {
                     if (player.bio.isNotBlank()) Text(player.bio, color = Ink, modifier = Modifier.padding(top = 12.dp))
                 }
             }
+            NrgButton(text = "SHARE PROFILE / INVITE TO PLAY", onClick = { shareProfile(context, player.uid, player.name) }, modifier = Modifier.fillMaxWidth().padding(top = 14.dp))
             if (currentUser != null && currentUser.uid != uid) {
                 if (isFriend) Text("FRIENDS • PLAY TO GROW YOUR BOND", color = Neon, fontWeight = FontWeight.Bold, fontSize = 12.sp, modifier = Modifier.padding(top = 18.dp))
                 else NrgButton(text = "ADD FRIEND", onClick = { FriendsStore.sendRequest(currentUser, FriendProfile(player.uid, player.name, player.avatar), context) { message = it ?: "Friend request sent!" } }, modifier = Modifier.fillMaxWidth().padding(top = 18.dp))
