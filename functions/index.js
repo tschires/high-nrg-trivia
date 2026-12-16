@@ -71,6 +71,13 @@ exports.joinGlobalMix = onCall(async (request) => {
   if (!questions.length) throw new HttpsError("invalid-argument", "Questions are required.");
 
   const rooms = await db.collection("rooms").where("visibility", "==", "global").get();
+  // Reconnect returning players to their existing room before assigning a new slot.
+  for (const room of rooms.docs) {
+    const existingPlayer = await room.ref.collection("players").doc(uid).get();
+    if (existingPlayer.exists && ["playing", "paused"].includes(room.data().status)) {
+      return { roomId: room.id, maxPlayers: MAX_GLOBAL_PLAYERS, reconnected: true };
+    }
+  }
   const candidates = rooms.docs
     .filter((doc) => ["playing", "paused"].includes(doc.data().status) && Number(doc.data().playerCount || 0) < MAX_GLOBAL_PLAYERS)
     .sort((a, b) => Number(a.data().roomNumber || 0) - Number(b.data().roomNumber || 0));
