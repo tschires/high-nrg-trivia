@@ -2,12 +2,16 @@
 
 An Android-first, global multiplayer trivia game built with Kotlin and Jetpack Compose.
 
-## Current prototype
+## Current build
 
-- Global lobby with a live-match concept and category discovery
-- Three-question, timed-feeling local demo round
-- Immediate answer feedback, score tracking, and results handoff
-- UI structure ready to connect to a realtime room service
+- Global Mix and private realtime rooms with 30-second questions
+- Local, Movies, Music, and General question packs
+- Immediate answer feedback, score tracking, rankings, friends, invites, and profiles
+- Original looping menu music with sound and haptic controls
+- Google and email account sign-in
+- Firebase-backed rooms, rankings, notifications, crash reporting, and performance monitoring
+
+Facebook Login is not included. The app uses Google and email authentication so it can be tested and released without Meta business verification.
 
 ## Run
 
@@ -15,11 +19,13 @@ Open this folder in Android Studio and run the `app` configuration on an emulato
 
 ## Test the latest APK
 
-Download the APK from the repository's Releases page, enable installation from unknown sources if Android asks, and install it on an Android phone. This prototype stores profiles, avatars, settings, and scores locally on the device.
+Download the APK from the [GitHub Releases page](https://github.com/tschires/high-nrg-trivia/releases), enable installation from unknown sources if Android asks, and install it on an Android phone.
 
-## Next product layer
+The latest tester APK is [v0.11.7](https://github.com/tschires/high-nrg-trivia/releases/tag/v0.11.7). The signed Play-ready AAB is generated separately for Google Play Console.
 
-Add anonymous player identity, matchmaking rooms, a websocket-backed question clock, a question/content service, and persistent player streaks.
+## Release preparation
+
+Create a signed Android App Bundle, upload it to Google Play Console internal testing, complete the Data Safety and content-rating forms, and invite testers.
 
 ## Legal
 

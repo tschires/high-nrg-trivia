@@ -196,6 +196,40 @@ private object Feedback {
     fun incorrect(context: Context) = play(context, R.raw.incorrect, .85f)
 }
 
+private object MenuMusic {
+    private var player: MediaPlayer? = null
+    private var wantsToPlay = false
+
+    fun update(context: Context, enabled: Boolean) {
+        wantsToPlay = enabled
+        if (!enabled || !SettingsStore.read(context).sound) {
+            stop()
+            return
+        }
+        if (player?.isPlaying != true) {
+            player?.release()
+            player = MediaPlayer.create(context.applicationContext, R.raw.menu_music)?.apply {
+                isLooping = true
+                setVolume(.32f, .32f)
+                start()
+            }
+        }
+    }
+
+    fun pause() { player?.pause() }
+
+    fun resume(context: Context) {
+        if (wantsToPlay && SettingsStore.read(context).sound) {
+            if (player == null) update(context, true) else player?.start()
+        }
+    }
+
+    fun stop() {
+        player?.release()
+        player = null
+    }
+}
+
 private val AnswerWhitespace = Regex("[\\s\\p{Z}]+")
 
 private fun normalizeTriviaAnswer(answer: String): String =
@@ -794,10 +828,21 @@ class MainActivity : ComponentActivity() {
         setContent { HighNRGTriviaApp() }
     }
 
+    override fun onPause() {
+        MenuMusic.pause()
+        super.onPause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        MenuMusic.resume(this)
+    }
+
 }
 
 @Composable
 fun HighNRGTriviaApp() {
+    val context = LocalContext.current
     val activity = LocalContext.current as? Activity
     val signedInUser = FirebaseAuth.getInstance().currentUser
     var appReady by remember { mutableStateOf(false) }
@@ -813,6 +858,10 @@ fun HighNRGTriviaApp() {
     LaunchedEffect(Unit) {
         delay(4000)
         appReady = true
+    }
+    DisposableEffect(appReady, screen) {
+        MenuMusic.update(context, appReady && screen != "game")
+        onDispose { if (!appReady || screen == "game") MenuMusic.stop() }
     }
     LaunchedEffect(Unit) {
         while (true) {
@@ -1691,7 +1740,7 @@ fun SettingsScreen(onBack: () -> Unit) {
         Text("Make it yours.", color = Ink, fontWeight = FontWeight.Black, fontSize = 34.sp, modifier = Modifier.padding(top = 22.dp))
         Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth().padding(top = 22.dp)) {
             Column(Modifier.padding(horizontal = 18.dp, vertical = 8.dp)) {
-                Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text("Sound effects", color = Ink, fontWeight = FontWeight.Bold); Text("Button taps and answer sounds", color = Muted, fontSize = 12.sp) }; Switch(checked = settings.sound, onCheckedChange = { SettingsStore.setSound(context, it); settings = settings.copy(sound = it) }, colors = SwitchDefaults.colors(checkedThumbColor = Black, checkedTrackColor = Neon, uncheckedThumbColor = Muted, uncheckedTrackColor = DarkPurple)) }
+                Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text("Sound effects and music", color = Ink, fontWeight = FontWeight.Bold); Text("Button taps, answer sounds, and menu music", color = Muted, fontSize = 12.sp) }; Switch(checked = settings.sound, onCheckedChange = { SettingsStore.setSound(context, it); settings = settings.copy(sound = it); MenuMusic.update(context, it) }, colors = SwitchDefaults.colors(checkedThumbColor = Black, checkedTrackColor = Neon, uncheckedThumbColor = Muted, uncheckedTrackColor = DarkPurple)) }
                 Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text("Haptic feedback", color = Ink, fontWeight = FontWeight.Bold); Text("Vibration for taps and answers", color = Muted, fontSize = 12.sp) }; Switch(checked = settings.haptics, onCheckedChange = { SettingsStore.setHaptics(context, it); settings = settings.copy(haptics = it) }, colors = SwitchDefaults.colors(checkedThumbColor = Black, checkedTrackColor = Neon, uncheckedThumbColor = Muted, uncheckedTrackColor = DarkPurple)) }
             }
         }
