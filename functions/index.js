@@ -196,6 +196,7 @@ exports.submitAnswer = onCall(async (request) => {
   );
   const points = correct ? 100 : 0;
   const answerRef = roomRef.collection("answers").doc(`${request.auth.uid}_${questionIndex}`);
+  const roomPlayerRef = roomRef.collection("players").doc(request.auth.uid);
   const profileRef = db.collection("profiles").doc(request.auth.uid);
   const leaderboardRef = db.collection("leaderboards").doc(request.auth.uid);
   await db.runTransaction(async (transaction) => {
@@ -211,6 +212,10 @@ exports.submitAnswer = onCall(async (request) => {
       points,
       submittedAt: FieldValue.serverTimestamp(),
     });
+    transaction.set(roomPlayerRef, {
+      points: FieldValue.increment(points),
+      lastSeenAt: Date.now(),
+    }, { merge: true });
     transaction.set(profileRef, {
       points: FieldValue.increment(points),
       globalPoints: FieldValue.increment(points),
