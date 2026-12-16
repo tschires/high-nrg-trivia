@@ -1239,7 +1239,9 @@ private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: Li
         val registration = if (session.status == "playing") RoomStore.listenAnswers(code, session.questionIndex) { answerCount = it } else null
         onDispose { registration?.remove() }
     }
-    LaunchedEffect(session.questionIndex, session.status, timeLeft, answerCount, players.size) {
+    // Re-run when host ownership changes so a newly promoted host can recover
+    // a question that was already timed out under the disconnected host.
+    LaunchedEffect(session.questionIndex, session.status, session.hostUid, timeLeft, answerCount, players.size) {
         val everyoneAnswered = players.isNotEmpty() && answerCount >= players.size
         val timeExpired = session.status == "playing" && timeLeft == 0
         if ((everyoneAnswered || timeExpired) && isHost && !advancing) {
