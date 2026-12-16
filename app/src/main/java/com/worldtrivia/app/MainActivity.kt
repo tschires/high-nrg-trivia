@@ -105,8 +105,21 @@ private val Surface = Color(0xFF14111A)
 private val Muted = Color(0xFFAAA2B4)
 private val Coral = Neon
 
-data class Question(val category: String, val text: String, val answers: List<String>, val correct: Int, val source: String)
-private data class RawQuestion(val category: String, val text: String, val answer: String, val source: String)
+data class Question(
+    val category: String,
+    val text: String,
+    val answers: List<String>,
+    val correct: Int,
+    val source: String,
+    val acceptedAnswers: List<String> = emptyList()
+)
+private data class RawQuestion(
+    val category: String,
+    val text: String,
+    val answer: String,
+    val source: String,
+    val acceptedAnswers: List<String>
+)
 private data class PlayerStats(val localGames: Int, val localPoints: Int, val localCorrect: Int, val localAnswered: Int, val globalGames: Int, val globalPoints: Int, val globalCorrect: Int, val globalAnswered: Int, val streak: Int, val xp: Int) {
     val games: Int get() = localGames + globalGames
     val points: Int get() = localPoints + globalPoints
@@ -153,6 +166,11 @@ private object Feedback {
     fun incorrect(context: Context) = play(context, R.raw.incorrect, .85f)
 }
 
+private val AnswerWhitespace = Regex("[\\s\\p{Z}]+")
+
+private fun normalizeTriviaAnswer(answer: String): String =
+    answer.trim().lowercase().replace(AnswerWhitespace, " ").removePrefix("the ")
+
 private object QuestionBank {
     fun load(context: Context, pack: String, limit: Int = 5): List<Question> {
         val json = context.assets.open("packs/$pack.json").bufferedReader().use { it.readText() }
@@ -163,7 +181,17 @@ private object QuestionBank {
                 val text = item.optString("question").trim()
                 val answer = item.optString("answer").trim()
                 if (text.isNotEmpty() && answer.isNotEmpty()) {
-                    add(RawQuestion(item.optString("category", "General"), text, answer, item.optString("source", "High NRG Trivia pack")))
+                    val aliases = item.optJSONArray("acceptedAnswers")
+                    val acceptedAnswers = buildList {
+                        if (aliases != null) {
+                            for (aliasIndex in 0 until aliases.length()) {
+                                val alias = (aliases.opt(aliasIndex) as? String)?.trim().orEmpty()
+                                if (alias.isNotEmpty()) add(alias)
+                            }
+                        }
+                    }
+                    add(RawQuestion(item.optString("category", "General"), text, answer,
+                        item.optString("source", "High NRG Trivia pack"), acceptedAnswers))
                 }
             }
         }
@@ -179,7 +207,7 @@ private object QuestionBank {
             }
             if (distractors.size < 3) return@mapNotNull null
             val choices = (distractors + answer).shuffled()
-            Question(item.category, item.text, choices, choices.indexOf(answer), item.source)
+            Question(item.category, item.text, choices, choices.indexOf(answer), item.source, item.acceptedAnswers)
         }.shuffled()
     }
 }
@@ -545,7 +573,12 @@ private object RoomStore {
         val roomRef = db.collection("rooms").document(code)
         val batch = db.batch()
         batch.update(roomRef, mapOf("status" to "playing", "questionIndex" to 0, "startedAt" to System.currentTimeMillis(), "questions" to packed))
-        questions.forEachIndexed { index, question -> batch.set(roomRef.collection("answerKeys").document(index.toString()), mapOf("answer" to question.answers[question.correct])) }
+        questions.forEachIndexed { index, question ->
+            batch.set(roomRef.collection("answerKeys").document(index.toString()), mapOf(
+                "answer" to question.answers[question.correct],
+                "acceptedAnswers" to question.acceptedAnswers
+            ))
+        }
         batch.commit().addOnSuccessListener { onComplete(null) }.addOnFailureListener { onComplete(it.localizedMessage ?: "Could not start the match.") }
     }
 
@@ -584,7 +617,11 @@ private object RoomStore {
     }
 
     fun joinGlobal(name: String, avatar: String, questions: List<Question>, onComplete: (GlobalRoomEntry?, String?) -> Unit) {
-        val packed = questions.map { mapOf("category" to it.category, "text" to it.text, "answer" to it.answers[it.correct], "source" to it.source) }
+        val packed = questions.map { question ->
+            mapOf("category" to question.category, "text" to question.text,
+                "answer" to question.answers[question.correct], "source" to question.source,
+                "acceptedAnswers" to question.acceptedAnswers)
+        }
         FirebaseFunctions.getInstance().getHttpsCallable("joinGlobalMix")
             .call(mapOf("name" to name, "avatar" to if (avatar.startsWith("uri:")) "avatar_neon_runner" else avatar, "questions" to packed))
             .addOnSuccessListener { result ->
@@ -1491,7 +1528,10 @@ fun GameScreen(pack: String, onBack: () -> Unit, onFinish: (Int, Int, Int) -> Un
     val question = questions[questionIndex]
     val correctAnswer = question.answers[question.correct]
     val answered = submitted
-    val isCorrect = typedAnswer.trim().equals(correctAnswer.trim(), ignoreCase = true)
+    val normalizedAnswer = normalizeTriviaAnswer(typedAnswer)
+    val isCorrect = normalizedAnswer.isNotEmpty() &&
+        (normalizedAnswer == normalizeTriviaAnswer(correctAnswer) ||
+            question.acceptedAnswers.any { normalizeTriviaAnswer(it) == normalizedAnswer })
     val view = LocalView.current
     val feedbackContext = LocalContext.current
 

@@ -11,8 +11,9 @@ const LEGACY_GLOBAL_MATCH_QUESTIONS = 5;
 function normalize(value) {
   return String(value || "")
     .trim()
-    .toLocaleLowerCase()
-    .replace(/\s+/g, " ");
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .replace(/^the /, "");
 }
 
 exports.submitAnswer = onCall(async (request) => {
@@ -46,10 +47,15 @@ exports.submitAnswer = onCall(async (request) => {
   }
 
   const answerKey = await roomRef.collection("answerKeys").doc(String(questionIndex)).get();
-  const correctAnswer = String(answerKey.data()?.answer || "").trim();
+  const key = answerKey.data();
+  const correctAnswer = String(key?.answer || "").trim();
   if (!correctAnswer) throw new HttpsError("failed-precondition", "This question has no answer key.");
 
-  const correct = normalize(answer) === normalize(correctAnswer);
+  const acceptedAnswers = Array.isArray(key.acceptedAnswers) ? key.acceptedAnswers : [];
+  const normalizedAnswer = normalize(answer);
+  const correct = normalizedAnswer !== "" && [correctAnswer, ...acceptedAnswers].some(
+    (value) => typeof value === "string" && normalize(value) === normalizedAnswer
+  );
   const points = correct ? 100 : 0;
   const answerRef = roomRef.collection("answers").doc(`${request.auth.uid}_${questionIndex}`);
   if ((await answerRef.get()).exists) {
@@ -132,7 +138,14 @@ exports.joinGlobalMix = onCall(async (request) => {
   const packed = questions.map((question) => ({ category: String(question.category || "General"), text: String(question.text || ""), source: String(question.source || "High NRG Trivia") }));
   const batch = db.batch();
   batch.create(roomRef, { hostUid: uid, status: "playing", visibility: "global", roomNumber: nextNumber, playerCount: 1, questionIndex: 0, startedAt: Date.now(), questions: packed, createdAt: FieldValue.serverTimestamp() });
-  questions.forEach((question, index) => batch.set(roomRef.collection("answerKeys").doc(String(index)), { answer: String(question.answer || "") }));
+  questions.forEach((question, index) => {
+    const acceptedAnswers = Array.isArray(question.acceptedAnswers)
+      ? question.acceptedAnswers.filter((value) => typeof value === "string" && value.trim()).slice(0, 12)
+      : [];
+    batch.set(roomRef.collection("answerKeys").doc(String(index)), {
+      answer: String(question.answer || ""), acceptedAnswers,
+    });
+  });
   batch.set(roomRef.collection("players").doc(uid), { name, avatar, lastSeenAt: Date.now(), firstQuestionIndex: 0 });
   await batch.commit();
   return { roomId, maxPlayers: MAX_GLOBAL_PLAYERS, firstQuestionIndex: 0 };
