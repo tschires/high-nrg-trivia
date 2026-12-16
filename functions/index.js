@@ -113,7 +113,7 @@ function normalize(value) {
     .trim()
     .toLowerCase()
     .replace(/\s+/g, " ")
-    .replace(/^the /, "");
+    .replace(/^(the|a|an) /, "");
 }
 
 async function pruneStaleGlobalPlayers(roomRef, roomData) {

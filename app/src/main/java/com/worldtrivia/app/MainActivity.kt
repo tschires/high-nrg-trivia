@@ -59,6 +59,8 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -137,7 +139,7 @@ private data class PlayerStats(val localGames: Int, val localPoints: Int, val lo
     val level: Int get() = (xp / 1000) + 1
     val levelProgress: Float get() = (xp % 1000) / 1000f
 }
-private data class AppSettings(val sound: Boolean, val haptics: Boolean)
+private data class AppSettings(val sound: Boolean, val haptics: Boolean, val musicVolume: Float, val effectsVolume: Float)
 private data class ProfilePrivacy(val publicProfile: Boolean, val showAge: Boolean, val showLocation: Boolean, val showBio: Boolean)
 private data class CloudRanking(val uid: String, val name: String, val localPoints: Int, val globalPoints: Int, val totalPoints: Int, val weeklyPoints: Int, val monthlyPoints: Int, val avatar: String)
 private data class MatchRecord(val mode: String, val score: Int, val correct: Int, val total: Int, val createdAt: Long)
@@ -184,9 +186,10 @@ private data class RoomSession(val hostUid: String, val status: String, val ques
 
 private object Feedback {
     private fun play(context: Context, resource: Int, volume: Float) {
-        if (!SettingsStore.read(context).sound) return
+        val settings = SettingsStore.read(context)
+        if (!settings.sound || settings.effectsVolume <= 0f) return
         MediaPlayer.create(context, resource)?.apply {
-            setVolume(volume, volume)
+            setVolume(volume * settings.effectsVolume, volume * settings.effectsVolume)
             setOnCompletionListener { it.release() }
             start()
         }
@@ -210,10 +213,11 @@ private object MenuMusic {
             player?.release()
             player = MediaPlayer.create(context.applicationContext, R.raw.menu_music)?.apply {
                 isLooping = true
-                setVolume(.32f, .32f)
                 start()
             }
         }
+        val volume = .32f * SettingsStore.read(context).musicVolume
+        player?.setVolume(volume, volume)
     }
 
     fun pause() { player?.pause() }
@@ -231,9 +235,10 @@ private object MenuMusic {
 }
 
 private val AnswerWhitespace = Regex("[\\s\\p{Z}]+")
+private val LeadingAnswerArticle = Regex("^(the|a|an) ")
 
 private fun normalizeTriviaAnswer(answer: String): String =
-    answer.trim().lowercase().replace(AnswerWhitespace, " ").removePrefix("the ")
+    answer.trim().lowercase().replace(AnswerWhitespace, " ").replace(LeadingAnswerArticle, "")
 
 private object QuestionBank {
     fun load(context: Context, pack: String, limit: Int = 5): List<Question> {
@@ -396,10 +401,17 @@ private object SettingsStore {
     private const val PREFS = "high_nrg_settings"
     fun read(context: Context): AppSettings {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        return AppSettings(prefs.getBoolean("sound", true), prefs.getBoolean("haptics", true))
+        return AppSettings(
+            sound = prefs.getBoolean("sound", true),
+            haptics = prefs.getBoolean("haptics", true),
+            musicVolume = prefs.getFloat("music_volume", .8f),
+            effectsVolume = prefs.getFloat("effects_volume", 1f)
+        )
     }
     fun setSound(context: Context, enabled: Boolean) { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("sound", enabled).apply() }
     fun setHaptics(context: Context, enabled: Boolean) { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("haptics", enabled).apply() }
+    fun setMusicVolume(context: Context, volume: Float) { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putFloat("music_volume", volume.coerceIn(0f, 1f)).apply() }
+    fun setEffectsVolume(context: Context, volume: Float) { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putFloat("effects_volume", volume.coerceIn(0f, 1f)).apply() }
 }
 
 private object PrivacyStore {
@@ -1743,6 +1755,10 @@ fun SettingsScreen(onBack: () -> Unit) {
         Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth().padding(top = 22.dp)) {
             Column(Modifier.padding(horizontal = 18.dp, vertical = 8.dp)) {
                 Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text("Sound effects and music", color = Ink, fontWeight = FontWeight.Bold); Text("Button taps, answer sounds, and menu music", color = Muted, fontSize = 12.sp) }; Switch(checked = settings.sound, onCheckedChange = { SettingsStore.setSound(context, it); settings = settings.copy(sound = it); MenuMusic.update(context, it) }, colors = SwitchDefaults.colors(checkedThumbColor = Black, checkedTrackColor = Neon, uncheckedThumbColor = Muted, uncheckedTrackColor = DarkPurple)) }
+                Text("Music volume  ${(settings.musicVolume * 100).toInt()}%", color = Ink, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp))
+                Slider(value = settings.musicVolume, onValueChange = { SettingsStore.setMusicVolume(context, it); settings = settings.copy(musicVolume = it); MenuMusic.update(context, true) }, enabled = settings.sound, valueRange = 0f..1f, colors = SliderDefaults.colors(thumbColor = Neon, activeTrackColor = Neon, inactiveTrackColor = DarkPurple, disabledThumbColor = Muted, disabledActiveTrackColor = DarkPurple, disabledInactiveTrackColor = DarkPurple))
+                Text("Effects volume  ${(settings.effectsVolume * 100).toInt()}%", color = Ink, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
+                Slider(value = settings.effectsVolume, onValueChange = { SettingsStore.setEffectsVolume(context, it); settings = settings.copy(effectsVolume = it) }, enabled = settings.sound, valueRange = 0f..1f, colors = SliderDefaults.colors(thumbColor = Neon, activeTrackColor = Neon, inactiveTrackColor = DarkPurple, disabledThumbColor = Muted, disabledActiveTrackColor = DarkPurple, disabledInactiveTrackColor = DarkPurple))
                 Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text("Haptic feedback", color = Ink, fontWeight = FontWeight.Bold); Text("Vibration for taps and answers", color = Muted, fontSize = 12.sp) }; Switch(checked = settings.haptics, onCheckedChange = { SettingsStore.setHaptics(context, it); settings = settings.copy(haptics = it) }, colors = SwitchDefaults.colors(checkedThumbColor = Black, checkedTrackColor = Neon, uncheckedThumbColor = Muted, uncheckedTrackColor = DarkPurple)) }
             }
         }
