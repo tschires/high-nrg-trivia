@@ -157,6 +157,16 @@ private fun shareProfile(context: Context, uid: String, name: String) {
     context.startActivity(Intent.createChooser(intent, "Share High NRG Trivia"))
 }
 
+private fun shareRoomInvite(context: Context, roomCode: String) {
+    val link = "https://high-nrg-trivia.web.app/join?room=$roomCode"
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_SUBJECT, "Join my High NRG Trivia room")
+        putExtra(Intent.EXTRA_TEXT, "Join my private High NRG Trivia game! Room code: $roomCode\n$link")
+    }
+    context.startActivity(Intent.createChooser(intent, "Share Private Room"))
+}
+
 private fun achievements(stats: PlayerStats): List<Achievement> = listOf(
     Achievement("FIRST SPARK", "Finish your first match", stats.games >= 1),
     Achievement("BRAIN BUZZ", "Answer 10 questions correctly", stats.correct >= 10),
@@ -1102,6 +1112,7 @@ fun ProfileScreen(onTab: (String) -> Unit, onSettings: () -> Unit, onAvatar: () 
                 }
                 OutlinedTextField(value = bio, onValueChange = { bio = it.take(120) }, label = { Text("Short bio") }, placeholder = { Text("Tell players about you") }, minLines = 2, maxLines = 3, modifier = Modifier.fillMaxWidth().padding(top = 10.dp), colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Neon, unfocusedBorderColor = Muted, focusedLabelColor = Neon, cursorColor = Neon, focusedTextColor = Ink, unfocusedTextColor = Ink))
                 NrgButton(text = "SAVE PROFILE", onClick = { ProfileStore.saveProfile(context, playerName, age, location, bio); accountUser?.let { ProfileCloudStore.save(context, it, avatarId) } }, modifier = Modifier.fillMaxWidth().padding(top = 10.dp))
+                accountUser?.let { NrgButton(text = "SHARE PROFILE / INVITE TO PLAY", onClick = { shareProfile(context, it.uid, playerName) }, modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) }
                 NrgButton(text = if (FirebaseAuth.getInstance().currentUser == null) "CREATE PLAYER ACCOUNT" else "MANAGE PLAYER ACCOUNT", onClick = onAccount, modifier = Modifier.fillMaxWidth().padding(top = 10.dp))
                 NrgButton(text = "FRIENDS & INVITES", onClick = onFriends, modifier = Modifier.fillMaxWidth().padding(top = 10.dp))
                 Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Purple), modifier = Modifier.fillMaxWidth().padding(top = 24.dp)) { Column(Modifier.padding(20.dp)) { Text("CURRENT STREAK", color = Neon, fontWeight = FontWeight.Bold, fontSize = 11.sp); Text("${stats.streak} games", color = Ink, fontWeight = FontWeight.Black, fontSize = 32.sp); Text("Keep playing to build your streak.", color = Muted); LinearProgressIndicator(progress = { (stats.streak.coerceAtMost(10) / 10f) }, modifier = Modifier.fillMaxWidth().padding(top = 14.dp).height(8.dp).clip(CircleShape), color = Neon, trackColor = DarkPurple) } }
@@ -1425,7 +1436,7 @@ fun RoomScreen(onBack: () -> Unit, onAccount: () -> Unit, onGlobalMix: () -> Uni
         } else {
             Text("Room ready.", color = Ink, fontWeight = FontWeight.Black, fontSize = 34.sp, modifier = Modifier.padding(top = 22.dp))
             Text("Share this code with your friends.", color = Muted, modifier = Modifier.padding(top = 8.dp))
-            Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Purple), modifier = Modifier.fillMaxWidth().padding(top = 22.dp)) { Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth().padding(22.dp)) { Text("ROOM CODE", color = Neon, fontWeight = FontWeight.Bold, fontSize = 11.sp, letterSpacing = 1.4.sp); Text(roomCode ?: "", color = Ink, fontWeight = FontWeight.Black, fontSize = 42.sp, letterSpacing = 8.sp, modifier = Modifier.padding(top = 8.dp)); TextButton(onClick = { val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager; clipboard.setPrimaryClip(android.content.ClipData.newPlainText("High NRG room code", roomCode ?: "")); copied = true }) { Text(if (copied) "COPIED" else "COPY ROOM CODE", color = Neon, fontWeight = FontWeight.Bold) } } }
+            Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Purple), modifier = Modifier.fillMaxWidth().padding(top = 22.dp)) { Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth().padding(22.dp)) { Text("ROOM CODE", color = Neon, fontWeight = FontWeight.Bold, fontSize = 11.sp, letterSpacing = 1.4.sp); Text(roomCode ?: "", color = Ink, fontWeight = FontWeight.Black, fontSize = 42.sp, letterSpacing = 8.sp, modifier = Modifier.padding(top = 8.dp)); Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) { TextButton(onClick = { val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager; clipboard.setPrimaryClip(android.content.ClipData.newPlainText("High NRG room code", roomCode ?: "")); copied = true }) { Text(if (copied) "COPIED" else "COPY CODE", color = Neon, fontWeight = FontWeight.Bold) }; TextButton(onClick = { shareRoomInvite(context, roomCode ?: "") }) { Text("SHARE INVITE", color = Neon, fontWeight = FontWeight.Bold) } } } }
             Text("${players.size} player${if (players.size == 1) "" else "s"} connected", color = Muted, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 22.dp))
             LazyColumn(contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 20.dp), modifier = Modifier.weight(1f).padding(top = 8.dp)) { items(players) { player -> Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable { onProfile(player.uid) }) { Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) { PlayerAvatar(player.avatar, Modifier.size(42.dp).clip(CircleShape)); Spacer(Modifier.width(12.dp)); Text(player.name, color = Ink, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f)); Text("VIEW", color = Neon, fontWeight = FontWeight.Bold, fontSize = 10.sp) } } } }
             if (friends.isNotEmpty()) { Text("INVITE FRIENDS", color = Muted, fontWeight = FontWeight.Bold, fontSize = 12.sp, letterSpacing = 1.2.sp, modifier = Modifier.padding(bottom = 4.dp)); Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) { friends.take(3).forEach { friend -> TextButton(onClick = { FriendsStore.invite(user, friend.uid, roomCode ?: "", context) }) { Text("INVITE ${friend.name.take(10)}", color = Neon, fontWeight = FontWeight.Bold, fontSize = 10.sp) } } } }
