@@ -23,10 +23,10 @@ service cloud.firestore {
 
     match /friendRequests/{userId}/incoming/{fromUid} {
       allow read, delete: if request.auth != null && request.auth.uid == userId;
-      allow create: if request.auth != null
-                    && request.auth.uid == fromUid
-                    && request.resource.data.fromUid == request.auth.uid
-                    && request.resource.data.toUid == userId;
+      allow create, update: if request.auth != null
+                            && request.auth.uid == fromUid
+                            && request.resource.data.fromUid == request.auth.uid
+                            && request.resource.data.toUid == userId;
     }
 
     match /roomInvites/{userId}/inbox/{inviteId} {
