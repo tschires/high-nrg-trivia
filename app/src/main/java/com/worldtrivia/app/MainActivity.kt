@@ -291,6 +291,30 @@ private object MenuMusic {
     }
 }
 
+private object GameMusic {
+    private var player: MediaPlayer? = null
+
+    fun update(context: Context, enabled: Boolean) {
+        if (!enabled || !SettingsStore.read(context).sound) {
+            stop()
+            return
+        }
+        if (player?.isPlaying != true) {
+            player?.release()
+            player = MediaPlayer.create(context.applicationContext, R.raw.game_music)?.apply {
+                isLooping = true
+                start()
+            }
+        }
+        val volume = .28f * SettingsStore.read(context).musicVolume
+        player?.setVolume(volume, volume)
+    }
+
+    fun pause() { player?.pause() }
+    fun resume(context: Context) { if (SettingsStore.read(context).sound && player != null) player?.start() }
+    fun stop() { player?.release(); player = null }
+}
+
 private val AnswerWhitespace = Regex("[\\s\\p{Z}]+")
 private val LeadingAnswerArticle = Regex("^(the|a|an) ")
 
@@ -939,12 +963,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         MenuMusic.pause()
+        GameMusic.pause()
         super.onPause()
     }
 
     override fun onResume() {
         super.onResume()
         MenuMusic.resume(this)
+        GameMusic.resume(this)
     }
 
 }
@@ -970,8 +996,13 @@ fun HighNRGTriviaApp() {
     }
     DisposableEffect(appReady, screen) {
         val menuMusicAllowed = appReady && screen != "game" && screen != "rooms" && screen != "global"
+        val gameMusicAllowed = appReady && (screen == "game" || screen == "rooms" || screen == "global")
         MenuMusic.update(context, menuMusicAllowed)
-        onDispose { if (!appReady || screen == "game" || screen == "rooms" || screen == "global") MenuMusic.stop() }
+        GameMusic.update(context, gameMusicAllowed)
+        onDispose {
+            if (!menuMusicAllowed) MenuMusic.stop()
+            if (!gameMusicAllowed) GameMusic.stop()
+        }
     }
     LaunchedEffect(Unit) {
         while (true) {
@@ -1994,7 +2025,7 @@ fun SettingsScreen(onBack: () -> Unit) {
         Text("Make it yours.", color = Ink, fontWeight = FontWeight.Black, fontSize = 34.sp, modifier = Modifier.padding(top = 22.dp))
         Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth().padding(top = 22.dp)) {
             Column(Modifier.padding(horizontal = 18.dp, vertical = 8.dp)) {
-                Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text("Sound effects and music", color = Ink, fontWeight = FontWeight.Bold); Text("Button taps, answer sounds, and menu music", color = Muted, fontSize = 12.sp) }; Switch(checked = settings.sound, onCheckedChange = { SettingsStore.setSound(context, it); settings = settings.copy(sound = it); MenuMusic.update(context, it) }, colors = SwitchDefaults.colors(checkedThumbColor = Black, checkedTrackColor = Neon, uncheckedThumbColor = Muted, uncheckedTrackColor = DarkPurple)) }
+                Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text("Sound effects and music", color = Ink, fontWeight = FontWeight.Bold); Text("Button taps, menu music, and in-game music", color = Muted, fontSize = 12.sp) }; Switch(checked = settings.sound, onCheckedChange = { SettingsStore.setSound(context, it); settings = settings.copy(sound = it); MenuMusic.update(context, it); GameMusic.update(context, it) }, colors = SwitchDefaults.colors(checkedThumbColor = Black, checkedTrackColor = Neon, uncheckedThumbColor = Muted, uncheckedTrackColor = DarkPurple)) }
                 Text("Music volume  ${(settings.musicVolume * 100).toInt()}%", color = Ink, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp))
                 Slider(value = settings.musicVolume, onValueChange = { SettingsStore.setMusicVolume(context, it); settings = settings.copy(musicVolume = it); MenuMusic.update(context, true) }, enabled = settings.sound, valueRange = 0f..1f, colors = SliderDefaults.colors(thumbColor = Neon, activeTrackColor = Neon, inactiveTrackColor = DarkPurple, disabledThumbColor = Muted, disabledActiveTrackColor = DarkPurple, disabledInactiveTrackColor = DarkPurple))
                 Text("Effects volume  ${(settings.effectsVolume * 100).toInt()}%", color = Ink, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
