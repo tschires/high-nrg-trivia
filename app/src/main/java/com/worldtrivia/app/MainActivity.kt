@@ -116,6 +116,8 @@ private data class AppSettings(val sound: Boolean, val haptics: Boolean)
 private data class ProfilePrivacy(val publicProfile: Boolean, val showAge: Boolean, val showLocation: Boolean, val showBio: Boolean)
 private data class CloudRanking(val uid: String, val name: String, val localPoints: Int, val globalPoints: Int, val totalPoints: Int, val weeklyPoints: Int, val monthlyPoints: Int, val avatar: String)
 private data class MatchRecord(val mode: String, val score: Int, val correct: Int, val total: Int, val createdAt: Long)
+private data class FriendProfile(val uid: String, val name: String, val avatar: String)
+private data class FriendRequest(val uid: String, val name: String, val avatar: String)
 private data class Achievement(val title: String, val detail: String, val unlocked: Boolean)
 
 private fun achievements(stats: PlayerStats): List<Achievement> = listOf(
@@ -385,6 +387,39 @@ private object ProfileCloudStore {
     }
 }
 
+private object FriendsStore {
+    private val db = FirebaseFirestore.getInstance()
+    fun search(name: String, onComplete: (List<FriendProfile>) -> Unit) {
+        db.collection("leaderboards").whereEqualTo("publicProfile", true).whereEqualTo("name", name.trim()).limit(10).get()
+            .addOnSuccessListener { snapshot -> onComplete(snapshot.documents.map { FriendProfile(it.id, it.getString("name") ?: "Player", it.getString("avatar") ?: "avatar_neon_runner") }) }
+            .addOnFailureListener { onComplete(emptyList()) }
+    }
+    fun loadFriends(user: FirebaseUser, onComplete: (List<FriendProfile>) -> Unit) {
+        db.collection("friends").document(user.uid).collection("list").get()
+            .addOnSuccessListener { snapshot -> onComplete(snapshot.documents.map { FriendProfile(it.id, it.getString("name") ?: "Player", it.getString("avatar") ?: "avatar_neon_runner") }) }
+            .addOnFailureListener { onComplete(emptyList()) }
+    }
+    fun loadRequests(user: FirebaseUser, onComplete: (List<FriendRequest>) -> Unit) {
+        db.collection("friendRequests").document(user.uid).collection("incoming").get()
+            .addOnSuccessListener { snapshot -> onComplete(snapshot.documents.map { FriendRequest(it.id, it.getString("name") ?: "Player", it.getString("avatar") ?: "avatar_neon_runner") }) }
+            .addOnFailureListener { onComplete(emptyList()) }
+    }
+    fun sendRequest(user: FirebaseUser, target: FriendProfile, context: Context, onComplete: (String?) -> Unit) {
+        db.collection("friendRequests").document(target.uid).collection("incoming").document(user.uid).set(mapOf("name" to ProfileStore.name(context), "avatar" to ProfileStore.avatar(context), "fromUid" to user.uid, "toUid" to target.uid))
+            .addOnSuccessListener { onComplete(null) }.addOnFailureListener { onComplete(it.localizedMessage ?: "Could not send request.") }
+    }
+    fun accept(user: FirebaseUser, request: FriendRequest, context: Context, onComplete: (String?) -> Unit) {
+        val batch = db.batch()
+        batch.set(db.collection("friends").document(user.uid).collection("list").document(request.uid), mapOf("name" to request.name, "avatar" to request.avatar))
+        batch.set(db.collection("friends").document(request.uid).collection("list").document(user.uid), mapOf("name" to ProfileStore.name(context), "avatar" to ProfileStore.avatar(context)))
+        batch.delete(db.collection("friendRequests").document(user.uid).collection("incoming").document(request.uid))
+        batch.commit().addOnSuccessListener { onComplete(null) }.addOnFailureListener { onComplete(it.localizedMessage ?: "Could not accept request.") }
+    }
+    fun invite(user: FirebaseUser, friendUid: String, roomCode: String, context: Context) {
+        db.collection("roomInvites").document(friendUid).collection("inbox").document(roomCode).set(mapOf("roomCode" to roomCode, "fromUid" to user.uid, "fromName" to ProfileStore.name(context)))
+    }
+}
+
 private object RoomStore {
     private val db = FirebaseFirestore.getInstance()
 
@@ -445,6 +480,10 @@ private object RoomStore {
         batch.update(roomRef, mapOf("status" to "playing", "questionIndex" to 0, "startedAt" to System.currentTimeMillis(), "questions" to packed))
         questions.forEachIndexed { index, question -> batch.set(roomRef.collection("answerKeys").document(index.toString()), mapOf("answer" to question.answers[question.correct])) }
         batch.commit().addOnSuccessListener { onComplete(null) }.addOnFailureListener { onComplete(it.localizedMessage ?: "Could not start the match.") }
+    }
+
+    fun rematch(code: String, user: FirebaseUser, questions: List<Question>, onComplete: (String?) -> Unit) {
+        start(code, user, questions, onComplete)
     }
 
     fun advance(code: String, index: Int, total: Int, onComplete: (String?) -> Unit) {
@@ -537,11 +576,12 @@ fun HighNRGTriviaApp() {
             "packs" -> PackStoreScreen(onBack = { screen = "home" })
             "avatar" -> AvatarScreen(onBack = { screen = "home" })
             "auth" -> AuthScreen(onBack = { screen = "home" })
+            "friends" -> FriendsScreen(onBack = { screen = "home" })
             "rooms" -> RoomScreen(onBack = { screen = "home" }, onAccount = { screen = "auth" }, onGlobalMix = { screen = "global" })
             "global" -> GlobalMixScreen(onBack = { screen = "home" })
             else -> when (tab) {
                 "rankings" -> RankingsScreen(onTab = { tab = it })
-                "profile" -> ProfileScreen(onTab = { tab = it }, onSettings = { screen = "settings" }, onAvatar = { screen = "avatar" }, onAccount = { screen = "auth" })
+                "profile" -> ProfileScreen(onTab = { tab = it }, onSettings = { screen = "settings" }, onAvatar = { screen = "avatar" }, onAccount = { screen = "auth" }, onFriends = { screen = "friends" })
                 else -> HomeScreen(onPlay = { selectedPack = it; screen = "game" }, onTab = { tab = it }, onSettings = { screen = "settings" }, onPackStore = { screen = "packs" }, onRooms = { screen = "rooms" }, onGlobalMix = { screen = "global" })
             }
         }
@@ -770,7 +810,60 @@ private fun PlayerAvatar(id: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun ProfileScreen(onTab: (String) -> Unit, onSettings: () -> Unit, onAvatar: () -> Unit, onAccount: () -> Unit) {
+private fun FriendsScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val user = FirebaseAuth.getInstance().currentUser
+    var searchName by remember { mutableStateOf("") }
+    var results by remember { mutableStateOf<List<FriendProfile>>(emptyList()) }
+    var friends by remember { mutableStateOf<List<FriendProfile>>(emptyList()) }
+    var requests by remember { mutableStateOf<List<FriendRequest>>(emptyList()) }
+    var message by remember { mutableStateOf("") }
+    LaunchedEffect(user?.uid) { user?.let { FriendsStore.loadFriends(it) { friends = it }; FriendsStore.loadRequests(it) { requests = it } } }
+    Column(Modifier.fillMaxSize().padding(horizontal = 22.dp)) {
+        Spacer(Modifier.height(32.dp)); Row(verticalAlignment = Alignment.CenterVertically) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Ink, modifier = Modifier.size(24.dp).clickable { onBack() }); Spacer(Modifier.width(14.dp)); Text("FRIENDS & INVITES", color = Neon, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp) }
+        if (user == null) {
+            Text("Sign in to add friends.", color = Ink, fontWeight = FontWeight.Black, fontSize = 32.sp, modifier = Modifier.padding(top = 24.dp))
+        } else {
+            Text("Build your squad.", color = Ink, fontWeight = FontWeight.Black, fontSize = 34.sp, modifier = Modifier.padding(top = 22.dp))
+            Row(Modifier.fillMaxWidth().padding(top = 16.dp), verticalAlignment = Alignment.CenterVertically) { OutlinedTextField(value = searchName, onValueChange = { searchName = it }, label = { Text("Search exact player name") }, singleLine = true, modifier = Modifier.weight(1f), colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Neon, unfocusedBorderColor = Muted, focusedLabelColor = Neon, cursorColor = Neon, focusedTextColor = Ink, unfocusedTextColor = Ink)); Spacer(Modifier.width(8.dp)); TextButton(onClick = { FriendsStore.search(searchName) { results = it } }) { Text("FIND", color = Neon, fontWeight = FontWeight.Bold) } }
+            if (message.isNotBlank()) Text(message, color = Neon, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+            LazyColumn(contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp), modifier = Modifier.weight(1f).padding(top = 12.dp)) {
+                if (requests.isNotEmpty()) {
+                    item { Text("FRIEND REQUESTS", color = Muted, fontWeight = FontWeight.Bold, fontSize = 12.sp, letterSpacing = 1.2.sp) }
+                    items(requests) { request ->
+                        Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                            Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(request.name, color = Ink, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                                TextButton(onClick = { FriendsStore.accept(user, request, context) { message = it ?: "Friend added!" }; requests = requests.filterNot { it.uid == request.uid }; FriendsStore.loadFriends(user) { friends = it } }) { Text("ACCEPT", color = Neon, fontWeight = FontWeight.Bold, fontSize = 11.sp) }
+                            }
+                        }
+                    }
+                }
+                if (results.isNotEmpty()) {
+                    item { Text("PLAYER SEARCH", color = Muted, fontWeight = FontWeight.Bold, fontSize = 12.sp, letterSpacing = 1.2.sp, modifier = Modifier.padding(top = 14.dp)) }
+                    items(results) { result ->
+                        Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                            Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                PlayerAvatar(result.avatar, Modifier.size(38.dp).clip(CircleShape)); Spacer(Modifier.width(10.dp)); Text(result.name, color = Ink, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f)); TextButton(onClick = { FriendsStore.sendRequest(user, result, context) { message = it ?: "Friend request sent!" } }) { Text("ADD", color = Neon, fontWeight = FontWeight.Bold, fontSize = 11.sp) }
+                            }
+                        }
+                    }
+                }
+                item { Text("YOUR FRIENDS", color = Muted, fontWeight = FontWeight.Bold, fontSize = 12.sp, letterSpacing = 1.2.sp, modifier = Modifier.padding(top = 14.dp)) }
+                if (friends.isEmpty()) item { Text("No friends yet. Search for a player above.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp)) }
+                else items(friends) { friend ->
+                    Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) { PlayerAvatar(friend.avatar, Modifier.size(38.dp).clip(CircleShape)); Spacer(Modifier.width(10.dp)); Text(friend.name, color = Ink, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f)); Text("READY", color = Neon, fontWeight = FontWeight.Bold, fontSize = 11.sp) }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+fun ProfileScreen(onTab: (String) -> Unit, onSettings: () -> Unit, onAvatar: () -> Unit, onAccount: () -> Unit, onFriends: () -> Unit) {
     val context = LocalContext.current
     val stats = StatsStore.read(context)
     var playerName by remember { mutableStateOf(ProfileStore.name(context)) }
@@ -808,6 +901,7 @@ fun ProfileScreen(onTab: (String) -> Unit, onSettings: () -> Unit, onAvatar: () 
                 OutlinedTextField(value = bio, onValueChange = { bio = it.take(120) }, label = { Text("Short bio") }, placeholder = { Text("Tell players about you") }, minLines = 2, maxLines = 3, modifier = Modifier.fillMaxWidth().padding(top = 10.dp), colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Neon, unfocusedBorderColor = Muted, focusedLabelColor = Neon, cursorColor = Neon, focusedTextColor = Ink, unfocusedTextColor = Ink))
                 NrgButton(text = "SAVE PROFILE", onClick = { ProfileStore.saveProfile(context, playerName, age, location, bio); accountUser?.let { ProfileCloudStore.save(context, it, avatarId) } }, modifier = Modifier.fillMaxWidth().padding(top = 10.dp))
                 NrgButton(text = if (FirebaseAuth.getInstance().currentUser == null) "CREATE PLAYER ACCOUNT" else "MANAGE PLAYER ACCOUNT", onClick = onAccount, modifier = Modifier.fillMaxWidth().padding(top = 10.dp))
+                NrgButton(text = "FRIENDS & INVITES", onClick = onFriends, modifier = Modifier.fillMaxWidth().padding(top = 10.dp))
                 Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Purple), modifier = Modifier.fillMaxWidth().padding(top = 24.dp)) { Column(Modifier.padding(20.dp)) { Text("CURRENT STREAK", color = Neon, fontWeight = FontWeight.Bold, fontSize = 11.sp); Text("${stats.streak} games", color = Ink, fontWeight = FontWeight.Black, fontSize = 32.sp); Text("Keep playing to build your streak.", color = Muted); LinearProgressIndicator(progress = { (stats.streak.coerceAtMost(10) / 10f) }, modifier = Modifier.fillMaxWidth().padding(top = 14.dp).height(8.dp).clip(CircleShape), color = Neon, trackColor = DarkPurple) } }
                 Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth().padding(top = 14.dp)) { Column(Modifier.padding(18.dp)) { Row(verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text("PLAYER LEVEL", color = Neon, fontWeight = FontWeight.Black, fontSize = 12.sp); Text("LEVEL ${stats.level}", color = Ink, fontWeight = FontWeight.Black, fontSize = 28.sp); Text("${stats.xp} XP", color = Muted, fontSize = 12.sp) }; Text("${(stats.levelProgress * 100).toInt()}%", color = Neon, fontWeight = FontWeight.Black, fontSize = 20.sp) }; LinearProgressIndicator(progress = { stats.levelProgress }, modifier = Modifier.fillMaxWidth().padding(top = 12.dp).height(8.dp).clip(CircleShape), color = Neon, trackColor = DarkPurple) } }
                 Row(Modifier.fillMaxWidth().padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) { listOf(stats.points.toString() to "Total points", (if (stats.answered == 0) 0 else stats.correct * 100 / stats.answered).toString() + "%" to "Accuracy").forEach { (value, label) -> Card(Modifier.weight(1f), shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Surface)) { Column(Modifier.padding(16.dp)) { Text(value, color = Neon, fontWeight = FontWeight.Black, fontSize = 22.sp); Text(label, color = Muted, fontSize = 11.sp) } } } }
@@ -958,8 +1052,10 @@ fun RoomScreen(onBack: () -> Unit, onAccount: () -> Unit, onGlobalMix: () -> Uni
     var players by remember { mutableStateOf<List<RoomPlayer>>(emptyList()) }
     var session by remember { mutableStateOf<RoomSession?>(null) }
     var copied by remember { mutableStateOf(false) }
+    var friends by remember { mutableStateOf<List<FriendProfile>>(emptyList()) }
     var errorMessage by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    LaunchedEffect(user?.uid) { user?.let { FriendsStore.loadFriends(it) { friends = it } } }
     DisposableEffect(roomCode) {
         val playerRegistration = roomCode?.let { code -> RoomStore.listen(code) { players = it } }
         val sessionRegistration = roomCode?.let { code -> RoomStore.listenSession(code) { session = it } }
@@ -994,6 +1090,7 @@ fun RoomScreen(onBack: () -> Unit, onAccount: () -> Unit, onGlobalMix: () -> Uni
             Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Purple), modifier = Modifier.fillMaxWidth().padding(top = 22.dp)) { Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth().padding(22.dp)) { Text("ROOM CODE", color = Neon, fontWeight = FontWeight.Bold, fontSize = 11.sp, letterSpacing = 1.4.sp); Text(roomCode ?: "", color = Ink, fontWeight = FontWeight.Black, fontSize = 42.sp, letterSpacing = 8.sp, modifier = Modifier.padding(top = 8.dp)); TextButton(onClick = { val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager; clipboard.setPrimaryClip(android.content.ClipData.newPlainText("High NRG room code", roomCode ?: "")); copied = true }) { Text(if (copied) "COPIED" else "COPY ROOM CODE", color = Neon, fontWeight = FontWeight.Bold) } } }
             Text("${players.size} player${if (players.size == 1) "" else "s"} connected", color = Muted, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 22.dp))
             LazyColumn(contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 20.dp), modifier = Modifier.weight(1f).padding(top = 8.dp)) { items(players) { player -> Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) { Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) { PlayerAvatar(player.avatar, Modifier.size(42.dp).clip(CircleShape)); Spacer(Modifier.width(12.dp)); Text(player.name, color = Ink, fontWeight = FontWeight.Bold) } } } }
+            if (friends.isNotEmpty()) { Text("INVITE FRIENDS", color = Muted, fontWeight = FontWeight.Bold, fontSize = 12.sp, letterSpacing = 1.2.sp, modifier = Modifier.padding(bottom = 4.dp)); Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) { friends.take(3).forEach { friend -> TextButton(onClick = { FriendsStore.invite(user, friend.uid, roomCode ?: "", context) }) { Text("INVITE ${friend.name.take(10)}", color = Neon, fontWeight = FontWeight.Bold, fontSize = 10.sp) } } } }
             if (session?.hostUid == user.uid) NrgButton(text = "START MATCH", onClick = { RoomStore.start(roomCode ?: "", user, QuestionBank.load(context, "general").take(5)) { errorMessage = it ?: "" } }, modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp))
             Text("The host starts the shared five-question round.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(bottom = 12.dp))
             NrgButton(text = "LEAVE ROOM", onClick = { roomCode?.let { RoomStore.leave(it, user) }; ActiveRoomStore.clear(context); roomCode = null; players = emptyList(); session = null }, modifier = Modifier.fillMaxWidth())
@@ -1013,6 +1110,7 @@ private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: Li
     var timeLeft by remember { mutableIntStateOf(30) }
     var answerCount by remember { mutableIntStateOf(0) }
     var advancing by remember { mutableStateOf(false) }
+    var rematching by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf("") }
     val isHost = session.hostUid == user.uid
     LaunchedEffect(session.questionIndex) { typedAnswer = ""; submitted = false; answerCorrect = null; correctAnswer = ""; errorMessage = "" }
@@ -1062,7 +1160,8 @@ private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: Li
             Spacer(Modifier.height(24.dp)); Text("MATCH COMPLETE", color = Neon, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp)
             Text(if (global) "Global Mix" else "Room $code", color = Ink, fontWeight = FontWeight.Black, fontSize = 30.sp, modifier = Modifier.padding(top = 12.dp))
             Text("Your score", color = Muted, modifier = Modifier.padding(top = 24.dp)); Text(score.toString(), color = Neon, fontWeight = FontWeight.Black, fontSize = 48.sp)
-            Spacer(Modifier.height(24.dp)); NrgButton(text = "LEAVE MATCH", onClick = onLeave, modifier = Modifier.fillMaxWidth())
+            Spacer(Modifier.height(24.dp)); if (!global && isHost) NrgButton(text = if (rematching) "STARTING…" else "REMATCH", enabled = !rematching, onClick = { rematching = true; RoomStore.rematch(code, user, QuestionBank.load(context, "general").take(5)) { errorMessage = it ?: ""; rematching = false } }, modifier = Modifier.fillMaxWidth())
+            if (!global && isHost) Spacer(Modifier.height(10.dp)); NrgButton(text = "LEAVE MATCH", onClick = onLeave, modifier = Modifier.fillMaxWidth())
         }
         return
     }
