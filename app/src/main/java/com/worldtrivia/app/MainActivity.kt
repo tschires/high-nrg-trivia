@@ -463,7 +463,7 @@ private object RoomStore {
         val roomRef = db.collection("rooms").document(code)
         roomRef.set(mapOf("hostUid" to user.uid, "status" to "waiting", "visibility" to visibility, "createdAt" to com.google.firebase.firestore.FieldValue.serverTimestamp()))
             .addOnSuccessListener {
-                roomRef.collection("players").document(user.uid).set(mapOf("name" to name, "avatar" to if (avatar.startsWith("uri:")) "avatar_neon_runner" else avatar))
+                roomRef.collection("players").document(user.uid).set(mapOf("name" to name, "avatar" to if (avatar.startsWith("uri:")) "avatar_neon_runner" else avatar, "lastSeenAt" to System.currentTimeMillis()), SetOptions.merge())
                     .addOnSuccessListener { onComplete(code, null) }
                     .addOnFailureListener { onComplete(null, it.localizedMessage ?: "Could not add you to the room.") }
             }
@@ -479,16 +479,24 @@ private object RoomStore {
             } else if (room.getString("status") !in listOf("waiting", "playing")) {
                 onComplete(null, "That room is not accepting players right now.")
             } else {
-                roomRef.collection("players").document(user.uid).set(mapOf("name" to name, "avatar" to if (avatar.startsWith("uri:")) "avatar_neon_runner" else avatar))
+                roomRef.collection("players").document(user.uid).set(mapOf("name" to name, "avatar" to if (avatar.startsWith("uri:")) "avatar_neon_runner" else avatar, "lastSeenAt" to System.currentTimeMillis()), SetOptions.merge())
                     .addOnSuccessListener { onComplete(normalized, null) }
                     .addOnFailureListener { onComplete(null, it.localizedMessage ?: "Could not join the room.") }
             }
         }.addOnFailureListener { onComplete(null, it.localizedMessage ?: "Could not check that room.") }
     }
 
-    fun listen(code: String, onPlayers: (List<RoomPlayer>) -> Unit): com.google.firebase.firestore.ListenerRegistration =
+    fun heartbeat(code: String, user: FirebaseUser) {
+        db.collection("rooms").document(code).collection("players").document(user.uid).update("lastSeenAt", System.currentTimeMillis())
+    }
+
+    fun listen(code: String, currentUid: String, onPlayers: (List<RoomPlayer>) -> Unit): com.google.firebase.firestore.ListenerRegistration =
         db.collection("rooms").document(code).collection("players").addSnapshotListener { snapshot, _ ->
-            onPlayers(snapshot?.documents?.map { doc -> RoomPlayer(doc.id, doc.getString("name") ?: "Player", doc.getString("avatar") ?: "avatar_neon_runner") } ?: emptyList())
+            val now = System.currentTimeMillis()
+            onPlayers(snapshot?.documents?.mapNotNull { doc ->
+                val lastSeen = doc.getLong("lastSeenAt")
+                if (doc.id == currentUid || (lastSeen != null && now - lastSeen < 90_000L)) RoomPlayer(doc.id, doc.getString("name") ?: "Player", doc.getString("avatar") ?: "avatar_neon_runner") else null
+            } ?: emptyList())
         }
 
     fun listenSession(code: String, onSession: (RoomSession?) -> Unit): com.google.firebase.firestore.ListenerRegistration =
@@ -1092,17 +1100,27 @@ private fun GlobalMixScreen(onBack: () -> Unit, onProfile: (String) -> Unit) {
         if (user != null) {
             RoomStore.joinGlobal(user, ProfileStore.name(context), ProfileStore.avatar(context), QuestionBank.load(context, "general")) { code, error ->
                 roomCode = code
+                code?.let { RoomStore.heartbeat(it, user) }
                 errorMessage = error ?: ""
             }
         }
     }
     DisposableEffect(roomCode) {
-        val playerRegistration = roomCode?.let { code -> RoomStore.listen(code) { players = it } }
+        val playerRegistration = roomCode?.let { code -> RoomStore.listen(code, user?.uid ?: "") { players = it } }
         val sessionRegistration = roomCode?.let { code -> RoomStore.listenSession(code) { session = it } }
         onDispose { playerRegistration?.remove(); sessionRegistration?.remove() }
     }
+    LaunchedEffect(roomCode, user?.uid) {
+        val code = roomCode
+        if (code != null && user != null) {
+            while (true) {
+                RoomStore.heartbeat(code, user)
+                delay(20_000)
+            }
+        }
+    }
     Column(Modifier.fillMaxSize().padding(horizontal = 22.dp)) {
-        Spacer(Modifier.height(32.dp)); Row(verticalAlignment = Alignment.CenterVertically) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Ink, modifier = Modifier.size(24.dp).clickable { user?.let { RoomStore.leave("GLOBAL-MIX", it) }; onBack() }); Spacer(Modifier.width(14.dp)); Text("GLOBAL MIX", color = Neon, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp) }
+        Spacer(Modifier.height(32.dp)); Row(verticalAlignment = Alignment.CenterVertically) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Ink, modifier = Modifier.size(24.dp).clickable { roomCode?.let { code -> user?.let { RoomStore.leave(code, it) } }; onBack() }); Spacer(Modifier.width(14.dp)); Text("GLOBAL MIX", color = Neon, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp) }
         if (user == null) {
             Text("Sign in to join worldwide play.", color = Ink, fontWeight = FontWeight.Black, fontSize = 32.sp, modifier = Modifier.padding(top = 24.dp))
             Text("Global Mix is always open—no room code required.", color = Muted, modifier = Modifier.padding(top = 8.dp))
@@ -1131,9 +1149,18 @@ fun RoomScreen(onBack: () -> Unit, onAccount: () -> Unit, onGlobalMix: () -> Uni
     var busy by remember { mutableStateOf(false) }
     LaunchedEffect(user?.uid) { user?.let { FriendsStore.loadFriends(it) { friends = it } } }
     DisposableEffect(roomCode) {
-        val playerRegistration = roomCode?.let { code -> RoomStore.listen(code) { players = it } }
+        val playerRegistration = roomCode?.let { code -> RoomStore.listen(code, user?.uid ?: "") { players = it } }
         val sessionRegistration = roomCode?.let { code -> RoomStore.listenSession(code) { session = it } }
         onDispose { playerRegistration?.remove(); sessionRegistration?.remove() }
+    }
+    LaunchedEffect(roomCode, user?.uid) {
+        val code = roomCode
+        if (code != null && user != null) {
+            while (true) {
+                RoomStore.heartbeat(code, user)
+                delay(20_000)
+            }
+        }
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 22.dp)) {
         Spacer(Modifier.height(32.dp)); Row(verticalAlignment = Alignment.CenterVertically) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Ink, modifier = Modifier.size(24.dp).clickable { onBack() }); Spacer(Modifier.width(14.dp)); Text("MULTIPLAYER ROOMS", color = Neon, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp) }
