@@ -1,7 +1,4 @@
 <resources>
     <string name="default_web_client_id" translatable="false">618440051927-on621uf7o8d8i1go17pkou0ven2tkahp.apps.googleusercontent.com</string>
     <string name="app_name" translatable="false">High NRG Trivia</string>
-    <string name="facebook_app_id" translatable="false">1182998727598712</string>
-    <string name="facebook_client_token" translatable="false">1d920ff745c6377048787e9f95a207fb</string>
-    <string name="facebook_login_protocol_scheme" translatable="false">fb1182998727598712</string>
 </resources>

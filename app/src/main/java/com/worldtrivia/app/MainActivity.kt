@@ -89,7 +89,6 @@ import androidx.compose.ui.res.painterResource
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
-import com.google.firebase.auth.FacebookAuthProvider
 import com.google.firebase.crashlytics.FirebaseCrashlytics
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
@@ -104,12 +103,6 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
-import com.facebook.CallbackManager
-import com.facebook.FacebookCallback
-import com.facebook.FacebookException
-import com.facebook.FacebookSdk
-import com.facebook.login.LoginManager
-import com.facebook.login.LoginResult
 
 private val Ink = Color(0xFFF5F1FA)
 private val Black = Color(0xFF08070B)
@@ -785,10 +778,6 @@ private object RoomStore {
 }
 
 class MainActivity : ComponentActivity() {
-    companion object {
-        var facebookCallbackManager: CallbackManager? = null
-    }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         FirebaseCrashlytics.getInstance().setCrashlyticsCollectionEnabled(true)
@@ -805,10 +794,6 @@ class MainActivity : ComponentActivity() {
         setContent { HighNRGTriviaApp() }
     }
 
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        facebookCallbackManager?.onActivityResult(requestCode, resultCode, data)
-    }
 }
 
 @Composable
@@ -1234,7 +1219,6 @@ fun ProfileScreen(onTab: (String) -> Unit, onSettings: () -> Unit, onAvatar: () 
 fun AuthScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val auth = remember { FirebaseAuth.getInstance() }
-    val facebookCallbackManager = remember { CallbackManager.Factory.create() }
     var errorMessage by remember { mutableStateOf("") }
     val googleLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val task = GoogleSignIn.getSignedInAccountFromIntent(result.data)
@@ -1258,30 +1242,6 @@ fun AuthScreen(onBack: () -> Unit) {
     var confirmPassword by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     val currentUser = auth.currentUser
-    DisposableEffect(facebookCallbackManager) {
-        MainActivity.facebookCallbackManager = facebookCallbackManager
-        val callback = object : FacebookCallback<LoginResult> {
-            override fun onSuccess(result: LoginResult) {
-                auth.signInWithCredential(FacebookAuthProvider.getCredential(result.accessToken.token))
-                    .addOnCompleteListener { signIn ->
-                        busy = false
-                        if (signIn.isSuccessful) {
-                            PrivacyStore.setPublicProfile(context, true)
-                            auth.currentUser?.let { ProfileCloudStore.save(context, it) }
-                            onBack()
-                        } else errorMessage = signIn.exception?.localizedMessage ?: "Facebook sign-in failed."
-                    }
-            }
-            override fun onCancel() { busy = false; errorMessage = "Facebook sign-in was cancelled." }
-            override fun onError(error: FacebookException) { busy = false; errorMessage = error.localizedMessage ?: "Facebook sign-in failed." }
-        }
-        LoginManager.getInstance().registerCallback(facebookCallbackManager, callback)
-        onDispose {
-            LoginManager.getInstance().unregisterCallback(facebookCallbackManager)
-            if (MainActivity.facebookCallbackManager === facebookCallbackManager) MainActivity.facebookCallbackManager = null
-        }
-    }
-
     Column(Modifier.fillMaxSize().padding(horizontal = 22.dp)) {
         Spacer(Modifier.height(32.dp)); Row(verticalAlignment = Alignment.CenterVertically) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Ink, modifier = Modifier.size(24.dp).clickable { onBack() }); Spacer(Modifier.width(14.dp)); Text("PLAYER ACCOUNT", color = Neon, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp) }
         if (currentUser != null) {
@@ -1321,16 +1281,6 @@ fun AuthScreen(onBack: () -> Unit) {
                 googleLauncher.launch(googleClient.signInIntent)
                 busy = false
             }, enabled = !busy, modifier = Modifier.fillMaxWidth().padding(top = 8.dp), colors = ButtonDefaults.outlinedButtonColors(contentColor = Ink)) { Text("CONTINUE WITH GOOGLE", fontWeight = FontWeight.Bold) }
-            OutlinedButton(onClick = {
-                val appId = context.getString(R.string.facebook_app_id)
-                if (appId.startsWith("REPLACE_")) {
-                    errorMessage = "Facebook Login needs its App ID and Client Token configured first."
-                } else {
-                    busy = true
-                    FacebookSdk.fullyInitialize()
-                    LoginManager.getInstance().logInWithReadPermissions(context as Activity, listOf("public_profile", "email"))
-                }
-            }, enabled = !busy, modifier = Modifier.fillMaxWidth().padding(top = 8.dp), colors = ButtonDefaults.outlinedButtonColors(contentColor = Ink)) { Text("CONTINUE WITH FACEBOOK", fontWeight = FontWeight.Bold) }
             TextButton(onClick = { isSignUp = !isSignUp; errorMessage = "" }, modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp)) { Text(if (isSignUp) "Already have an account? Sign in" else "Need an account? Create one", color = Neon, fontWeight = FontWeight.Bold) }
         }
         Spacer(Modifier.weight(1f)); Text("Accounts are protected by Firebase Authentication.", color = Muted, fontSize = 12.sp); Spacer(Modifier.height(24.dp))
