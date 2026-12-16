@@ -1024,11 +1024,12 @@ fun HomeScreen(onPlay: (String) -> Unit, onTab: (String) -> Unit, onSettings: ()
         item {
             Spacer(Modifier.height(32.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(44.dp).clip(RoundedCornerShape(14.dp)).background(Neon), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Default.Public, contentDescription = null, tint = Black, modifier = Modifier.size(26.dp))
-                }
+                Image(painter = painterResource(com.worldtrivia.app.R.drawable.high_nrg_icon), contentDescription = "High NRG Trivia logo", contentScale = ContentScale.Crop, modifier = Modifier.size(52.dp).clip(RoundedCornerShape(15.dp)))
                 Spacer(Modifier.width(12.dp))
-                Text("HIGH NRG TRIVIA", fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, color = Ink, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                Column(Modifier.weight(1f)) {
+                    Text("HIGH NRG", fontWeight = FontWeight.Black, letterSpacing = 2.2.sp, color = Neon, fontSize = 16.sp)
+                    Text("TRIVIA", fontWeight = FontWeight.ExtraBold, letterSpacing = 3.8.sp, color = Ink, fontSize = 12.sp)
+                }
                 Icon(Icons.Default.Settings, contentDescription = "Settings", tint = Muted, modifier = Modifier.size(22.dp).clickable { onSettings() })
             }
             Spacer(Modifier.height(34.dp))
@@ -1340,6 +1341,9 @@ fun AuthScreen(onBack: () -> Unit) {
     var password by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    var deleteDialog by remember { mutableStateOf(false) }
+    var deleteBusy by remember { mutableStateOf(false) }
+    var deleteMessage by remember { mutableStateOf("") }
     val currentUser = auth.currentUser
     Column(Modifier.fillMaxSize().padding(horizontal = 22.dp)) {
         Spacer(Modifier.height(32.dp)); Row(verticalAlignment = Alignment.CenterVertically) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Ink, modifier = Modifier.size(24.dp).clickable { onBack() }); Spacer(Modifier.width(14.dp)); Text("PLAYER ACCOUNT", color = Neon, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp) }
@@ -1348,6 +1352,25 @@ fun AuthScreen(onBack: () -> Unit) {
             Text(currentUser.email ?: "Signed-in player", color = Neon, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 12.dp))
             Text("Your account identity is ready for cloud profiles and global rankings.", color = Muted, modifier = Modifier.padding(top = 8.dp))
             Spacer(Modifier.height(24.dp)); NrgButton(text = "SIGN OUT", onClick = { auth.signOut(); onBack() }, modifier = Modifier.fillMaxWidth())
+            Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth().padding(top = 18.dp)) {
+                Column(Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
+                    Text("Account data", color = Neon, fontWeight = FontWeight.Black, fontSize = 16.sp)
+                    Text("Delete your cloud profile, scores, friends, invites, and account login.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp, bottom = 10.dp))
+                    if (deleteMessage.isNotBlank()) Text(deleteMessage, color = Coral, fontSize = 12.sp, modifier = Modifier.padding(bottom = 8.dp))
+                    NrgButton(text = if (deleteBusy) "DELETING…" else "DELETE ACCOUNT", enabled = !deleteBusy, onClick = { deleteDialog = true }, modifier = Modifier.fillMaxWidth())
+                    TextButton(onClick = { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/tschires/high-nrg-trivia/blob/main/docs/account-deletion.md"))) }, modifier = Modifier.fillMaxWidth()) { Text("ACCOUNT DELETION HELP", color = Neon, fontWeight = FontWeight.Bold) }
+                }
+            }
+            if (deleteDialog) {
+                AlertDialog(
+                    onDismissRequest = { if (!deleteBusy) deleteDialog = false },
+                    title = { Text("Delete account?", color = Ink, fontWeight = FontWeight.Black) },
+                    text = { Text("This permanently removes your profile, scores, friends, invites, and login. This cannot be undone.", color = Muted) },
+                    confirmButton = { TextButton(enabled = !deleteBusy, onClick = { deleteBusy = true; AccountStore.delete(context) { message -> deleteBusy = false; if (message == null) { deleteDialog = false; onBack() } else deleteMessage = message } }) { Text("DELETE", color = Coral, fontWeight = FontWeight.Bold) } },
+                    dismissButton = { TextButton(enabled = !deleteBusy, onClick = { deleteDialog = false }) { Text("CANCEL", color = Ink, fontWeight = FontWeight.Bold) } },
+                    containerColor = Surface
+                )
+            }
         } else {
             Text(if (isSignUp) "Create your account." else "Welcome back.", color = Ink, fontWeight = FontWeight.Black, fontSize = 34.sp, lineHeight = 38.sp, modifier = Modifier.padding(top = 22.dp))
             Text(if (isSignUp) "Save your player identity across devices." else "Sign in to continue your High NRG journey.", color = Muted, modifier = Modifier.padding(top = 8.dp))
@@ -1830,31 +1853,9 @@ fun SettingsScreen(onBack: () -> Unit) {
                 NrgButton(text = "TERMS OF SERVICE", onClick = {
                     context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/tschires/high-nrg-trivia/blob/main/docs/terms-of-service.md")))
                 }, modifier = Modifier.fillMaxWidth())
-                Spacer(Modifier.height(8.dp))
-                TextButton(onClick = {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/tschires/high-nrg-trivia/blob/main/docs/account-deletion.md")))
-                }, modifier = Modifier.fillMaxWidth()) { Text("ACCOUNT DELETION HELP", color = Neon, fontWeight = FontWeight.Bold) }
-            }
-        }
-        Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth().padding(top = 14.dp)) {
-            Column(Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
-                Text("Account data", color = Neon, fontWeight = FontWeight.Black, fontSize = 16.sp)
-                Text("Deleting your account removes your cloud profile, scores, friends, invites, and account login.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp, bottom = 10.dp))
-                if (deleteMessage.isNotBlank()) Text(deleteMessage, color = Coral, fontSize = 12.sp, modifier = Modifier.padding(bottom = 8.dp))
-                NrgButton(text = if (deleteBusy) "DELETING…" else "DELETE ACCOUNT", enabled = !deleteBusy && FirebaseAuth.getInstance().currentUser != null, onClick = { deleteDialog = true }, modifier = Modifier.fillMaxWidth())
             }
         }
         Spacer(Modifier.height(24.dp)); Text("Settings are saved on this phone.", color = Muted, fontSize = 12.sp); Spacer(Modifier.height(24.dp))
-        if (deleteDialog) {
-            AlertDialog(
-                onDismissRequest = { if (!deleteBusy) deleteDialog = false },
-                title = { Text("Delete account?", color = Ink, fontWeight = FontWeight.Black) },
-                text = { Text("This permanently removes your profile, scores, friends, invites, and login. This cannot be undone.", color = Muted) },
-                confirmButton = { TextButton(enabled = !deleteBusy, onClick = { deleteBusy = true; AccountStore.delete(context) { message -> deleteBusy = false; if (message == null) { deleteDialog = false; onBack() } else deleteMessage = message } }) { Text("DELETE", color = Coral, fontWeight = FontWeight.Bold) } },
-                dismissButton = { TextButton(enabled = !deleteBusy, onClick = { deleteDialog = false }) { Text("CANCEL", color = Ink, fontWeight = FontWeight.Bold) } },
-                containerColor = Surface
-            )
-        }
     }
 }
 
