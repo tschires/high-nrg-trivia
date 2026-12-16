@@ -490,6 +490,11 @@ private object RoomStore {
         db.collection("rooms").document(code).collection("players").document(user.uid).update("lastSeenAt", System.currentTimeMillis())
     }
 
+    fun claimGlobalHost(code: String, user: FirebaseUser) {
+        if (!code.startsWith("GLOBAL-MIX-")) return
+        db.collection("rooms").document(code).update("hostUid", user.uid)
+    }
+
     fun listen(code: String, currentUid: String, onPlayers: (List<RoomPlayer>) -> Unit): com.google.firebase.firestore.ListenerRegistration =
         db.collection("rooms").document(code).collection("players").addSnapshotListener { snapshot, _ ->
             val now = System.currentTimeMillis()
@@ -1214,6 +1219,11 @@ private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: Li
     var rematching by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf("") }
     val isHost = session.hostUid == user.uid
+    LaunchedEffect(global, session.hostUid, players.map { it.uid }) {
+        if (global && players.any { it.uid == user.uid } && players.none { it.uid == session.hostUid }) {
+            RoomStore.claimGlobalHost(code, user)
+        }
+    }
     LaunchedEffect(session.questionIndex) { typedAnswer = ""; submitted = false; answerCorrect = null; correctAnswer = ""; errorMessage = "" }
     LaunchedEffect(session.questionIndex, session.startedAt, session.status) {
         if (session.status == "playing") {
