@@ -90,6 +90,8 @@ import com.google.firebase.firestore.SetOptions
 import com.google.firebase.functions.FirebaseFunctions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 
@@ -490,9 +492,21 @@ private object RoomStore {
         db.collection("rooms").document(code).collection("players").document(user.uid).update("lastSeenAt", System.currentTimeMillis())
     }
 
-    fun claimGlobalHost(code: String, user: FirebaseUser) {
-        if (!code.startsWith("GLOBAL-MIX-")) return
-        db.collection("rooms").document(code).update("hostUid", user.uid)
+    fun claimGlobalHost(code: String, user: FirebaseUser, expectedHost: String): com.google.android.gms.tasks.Task<Void?> {
+        val roomRef = db.collection("rooms").document(code)
+        return db.runTransaction { transaction ->
+            val room = transaction.get(roomRef)
+            if (room.getString("visibility") == "global" && room.getString("hostUid").orEmpty() == expectedHost) {
+                val players = roomRef.collection("players")
+                val oldHostSeenAt = if (expectedHost.isBlank()) null else
+                    transaction.get(players.document(expectedHost)).getLong("lastSeenAt")
+                if ((oldHostSeenAt == null || System.currentTimeMillis() - oldHostSeenAt >= 90_000L) &&
+                    transaction.get(players.document(user.uid)).exists()) {
+                    transaction.update(roomRef, "hostUid", user.uid)
+                }
+            }
+            null
+        }
     }
 
     fun listen(code: String, currentUid: String, onPlayers: (List<RoomPlayer>) -> Unit): com.google.firebase.firestore.ListenerRegistration =
@@ -534,10 +548,24 @@ private object RoomStore {
         start(code, user, questions, onComplete)
     }
 
-    fun advance(code: String, index: Int, total: Int, onComplete: (String?) -> Unit) {
-        val last = index >= total - 1
-        db.collection("rooms").document(code).update(mapOf("status" to if (last) "results" else "playing", "questionIndex" to if (last) index else index + 1, "startedAt" to System.currentTimeMillis()))
-            .addOnSuccessListener { onComplete(null) }.addOnFailureListener { onComplete(it.localizedMessage ?: "Could not advance the match.") }
+    fun advance(code: String, session: RoomSession): com.google.android.gms.tasks.Task<Void?> {
+        val roomRef = db.collection("rooms").document(code)
+        return db.runTransaction { transaction ->
+            val current = transaction.get(roomRef)
+            val index = session.questionIndex
+            if (current.getString("status") == "playing" &&
+                current.getString("hostUid") == session.hostUid &&
+                (current.getLong("questionIndex") ?: 0L) == index.toLong() &&
+                (current.getLong("startedAt") ?: 0L) == session.startedAt) {
+                val last = index >= session.questions.lastIndex
+                transaction.update(roomRef, mapOf(
+                    "status" to if (last) "results" else "playing",
+                    "questionIndex" to if (last) index else index + 1,
+                    "startedAt" to System.currentTimeMillis()
+                ))
+            }
+            null
+        }
     }
 
     fun submitAnswer(code: String, user: FirebaseUser, questionIndex: Int, answer: String, onComplete: (Boolean, Int, String, String?) -> Unit) {
@@ -1099,7 +1127,7 @@ private fun GlobalMixScreen(onBack: () -> Unit, onProfile: (String) -> Unit) {
     val user = FirebaseAuth.getInstance().currentUser
     var players by remember { mutableStateOf<List<RoomPlayer>>(emptyList()) }
     var session by remember { mutableStateOf<RoomSession?>(null) }
-    var roomCode by remember { mutableStateOf<String?>(ActiveRoomStore.read(context)) }
+    var roomCode by remember { mutableStateOf<String?>(null) }
     var errorMessage by remember { mutableStateOf("") }
     LaunchedEffect(user?.uid) {
         if (user != null) {
@@ -1213,15 +1241,21 @@ private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: Li
     var answerCorrect by remember { mutableStateOf<Boolean?>(null) }
     var correctAnswer by remember { mutableStateOf("") }
     var score by remember { mutableIntStateOf(0) }
-    var timeLeft by remember { mutableIntStateOf(30) }
-    var answerCount by remember { mutableIntStateOf(0) }
-    var advancing by remember { mutableStateOf(false) }
+    var timeLeft by remember(code, session.startedAt) { mutableIntStateOf(30) }
+    var answerCount by remember(code, session.startedAt, session.questionIndex) { mutableIntStateOf(0) }
     var rematching by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf("") }
+    var progressionError by remember(code, session.startedAt, session.hostUid) { mutableStateOf("") }
     val isHost = session.hostUid == user.uid
-    LaunchedEffect(global, session.hostUid, players.map { it.uid }) {
-        if (global && players.any { it.uid == user.uid } && players.none { it.uid == session.hostUid }) {
-            RoomStore.claimGlobalHost(code, user)
+    val shouldClaimHost = global && session.status == "playing" &&
+        players.none { it.uid == session.hostUid } && players.minOfOrNull { it.uid } == user.uid
+    LaunchedEffect(code, session.hostUid, shouldClaimHost) {
+        if (shouldClaimHost) {
+            while (true) {
+                progressionError = RoomStore.claimGlobalHost(code, user, session.hostUid)
+                    .awaitErrorMessage("Could not reconnect to the room host.")
+                delay(3_000)
+            }
         }
     }
     LaunchedEffect(session.questionIndex) { typedAnswer = ""; submitted = false; answerCorrect = null; correctAnswer = ""; errorMessage = "" }
@@ -1235,20 +1269,21 @@ private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: Li
             }
         }
     }
-    DisposableEffect(session.questionIndex, session.status) {
+    DisposableEffect(code, session.startedAt, session.questionIndex, session.status) {
         val registration = if (session.status == "playing") RoomStore.listenAnswers(code, session.questionIndex) { answerCount = it } else null
         onDispose { registration?.remove() }
     }
-    // Re-run when host ownership changes so a newly promoted host can recover
-    // a question that was already timed out under the disconnected host.
-    LaunchedEffect(session.questionIndex, session.status, session.hostUid, timeLeft, answerCount, players.size) {
-        val everyoneAnswered = players.isNotEmpty() && answerCount >= players.size
-        val timeExpired = session.status == "playing" && timeLeft == 0
-        if ((everyoneAnswered || timeExpired) && isHost && !advancing) {
-            advancing = true
-            // Give every player time to see the result and correct answer.
-            delay(if (everyoneAnswered) 2500L else 1800L)
-            RoomStore.advance(code, session.questionIndex, session.questions.size) { errorMessage = it ?: ""; advancing = false }
+    val everyoneAnswered = players.isNotEmpty() && answerCount >= players.size
+    val shouldAdvance = isHost && session.status == "playing" &&
+        session.questions.isNotEmpty() && (everyoneAnswered || timeLeft == 0)
+    LaunchedEffect(code, session.startedAt, session.questionIndex, shouldAdvance) {
+        if (shouldAdvance) {
+            delay(2_500)
+            while (true) {
+                progressionError = RoomStore.advance(code, session)
+                    .awaitErrorMessage("Could not advance the match.")
+                delay(3_000)
+            }
         }
     }
     LaunchedEffect(session.status) {
@@ -1302,9 +1337,19 @@ private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: Li
         }
         Spacer(Modifier.height(14.dp)); LinearProgressIndicator(progress = { timeLeft / 30f }, modifier = Modifier.fillMaxWidth().height(8.dp).clip(CircleShape), color = if (timeLeft <= 5) Coral else Neon, trackColor = DarkPurple); Text("$timeLeft seconds remaining", color = if (timeLeft <= 5) Coral else Muted, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 8.dp))
         if (errorMessage.isNotBlank()) Text(errorMessage, color = Coral, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
-        Spacer(Modifier.height(22.dp)); if (global) Text(if (answerCount >= players.size && players.isNotEmpty()) "Everyone answered — moving on…" else "The next question starts when everyone answers or time runs out.", color = Muted, fontSize = 12.sp) else if (isHost) NrgButton(text = if (session.questionIndex == session.questions.lastIndex) "FINISH MATCH" else "NEXT QUESTION", onClick = { RoomStore.advance(code, session.questionIndex, session.questions.size) { errorMessage = it ?: "" } }, modifier = Modifier.fillMaxWidth()) else Text("Waiting for the host to advance the round…", color = Muted, fontSize = 12.sp)
+        if (progressionError.isNotBlank()) Text("$progressionError Retrying…", color = Coral, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+        Spacer(Modifier.height(22.dp)); if (global) Text(if (everyoneAnswered || timeLeft == 0) "Waiting for the next question…" else "The next question starts when everyone answers or time runs out.", color = Muted, fontSize = 12.sp) else if (isHost) NrgButton(text = if (session.questionIndex == session.questions.lastIndex) "FINISH MATCH" else "NEXT QUESTION", onClick = {
+            RoomStore.advance(code, session).addOnFailureListener { errorMessage = it.localizedMessage ?: "Could not advance the match." }
+        }, modifier = Modifier.fillMaxWidth()) else Text("Waiting for the host to advance the round…", color = Muted, fontSize = 12.sp)
     }
 }
+
+private suspend fun com.google.android.gms.tasks.Task<*>.awaitErrorMessage(fallback: String): String =
+    suspendCancellableCoroutine { continuation ->
+        addOnCompleteListener { task ->
+            continuation.resume(if (task.isSuccessful) "" else task.exception?.localizedMessage ?: fallback)
+        }
+    }
 
 @Composable
 fun SettingsScreen(onBack: () -> Unit) {
