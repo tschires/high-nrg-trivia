@@ -86,12 +86,15 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.OAuthProvider
 import com.google.firebase.crashlytics.FirebaseCrashlytics
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.functions.FirebaseFunctions
 import com.google.firebase.perf.FirebasePerformance
+import com.google.android.gms.auth.api.signin.GoogleSignIn
+import com.google.android.gms.auth.api.signin.GoogleSignInOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -1130,11 +1133,27 @@ fun ProfileScreen(onTab: (String) -> Unit, onSettings: () -> Unit, onAvatar: () 
 fun AuthScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val auth = remember { FirebaseAuth.getInstance() }
+    var errorMessage by remember { mutableStateOf("") }
+    val googleLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val task = GoogleSignIn.getSignedInAccountFromIntent(result.data)
+        runCatching { task.result.idToken }.onSuccess { token ->
+            if (!token.isNullOrBlank()) auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).addOnCompleteListener { signIn ->
+                if (signIn.isSuccessful) { PrivacyStore.setPublicProfile(context, true); auth.currentUser?.let { ProfileCloudStore.save(context, it) }; onBack() }
+                else errorMessage = signIn.exception?.localizedMessage ?: "Google sign-in failed."
+            } else errorMessage = "Google sign-in did not return an account."
+        }.onFailure { errorMessage = it.localizedMessage ?: "Google sign-in was cancelled." }
+    }
+    val googleClient = remember(context) {
+        val options = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
+            .requestIdToken(context.getString(R.string.default_web_client_id))
+            .requestEmail()
+            .build()
+        GoogleSignIn.getClient(context, options)
+    }
     var isSignUp by remember { mutableStateOf(true) }
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
-    var errorMessage by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     val currentUser = auth.currentUser
 
@@ -1174,9 +1193,8 @@ fun AuthScreen(onBack: () -> Unit) {
             Text("OR CONTINUE WITH", color = Muted, fontWeight = FontWeight.Bold, fontSize = 11.sp, letterSpacing = 1.2.sp, modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 18.dp))
             OutlinedButton(onClick = {
                 busy = true
-                auth.startActivityForSignInWithProvider(context as Activity, OAuthProvider.newBuilder("google.com").build())
-                    .addOnSuccessListener { PrivacyStore.setPublicProfile(context, true); ProfileCloudStore.save(context, auth.currentUser!!); onBack() }
-                    .addOnFailureListener { busy = false; errorMessage = it.localizedMessage ?: "Google sign-in is not enabled yet." }
+                googleLauncher.launch(googleClient.signInIntent)
+                busy = false
             }, enabled = !busy, modifier = Modifier.fillMaxWidth().padding(top = 8.dp), colors = ButtonDefaults.outlinedButtonColors(contentColor = Ink)) { Text("CONTINUE WITH GOOGLE", fontWeight = FontWeight.Bold) }
             OutlinedButton(onClick = {
                 busy = true
