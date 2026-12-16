@@ -1026,7 +1026,6 @@ private fun NrgButton(
 fun HomeScreen(onPlay: (String) -> Unit, onTab: (String) -> Unit, onSettings: () -> Unit, onPackStore: () -> Unit, onRooms: () -> Unit, onGlobalMix: () -> Unit) {
     val context = LocalContext.current
     val signedInUser = FirebaseAuth.getInstance().currentUser
-    var selectedPack by remember { mutableStateOf("general") }
     var showOnboarding by remember { mutableStateOf(!context.getSharedPreferences("high_nrg_onboarding", Context.MODE_PRIVATE).getBoolean("seen", false)) }
     var inboxCount by remember { mutableIntStateOf(0) }
     val liveRankings by produceState<List<CloudRanking>>(initialValue = emptyList()) {
@@ -1062,7 +1061,7 @@ fun HomeScreen(onPlay: (String) -> Unit, onTab: (String) -> Unit, onSettings: ()
             Spacer(Modifier.height(12.dp))
             Text("Quick local matches, private rooms, and an always-open Global Mix.", color = Muted, fontSize = 16.sp)
             Spacer(Modifier.height(26.dp))
-            NrgButton(text = "PLAY LOCAL MATCH  →", onClick = { onPlay(selectedPack) }, modifier = Modifier.fillMaxWidth())
+            NrgButton(text = "PLAY LOCAL MATCH  →", onClick = { onPlay("general") }, modifier = Modifier.fillMaxWidth())
             Spacer(Modifier.height(28.dp))
             Text("GLOBAL MULTIPLAYER", fontWeight = FontWeight.Bold, color = Muted, fontSize = 12.sp, letterSpacing = 1.4.sp)
             Spacer(Modifier.height(10.dp))
@@ -1079,15 +1078,6 @@ fun HomeScreen(onPlay: (String) -> Unit, onTab: (String) -> Unit, onSettings: ()
                 }
             }
             Spacer(Modifier.height(12.dp)); NrgButton(text = "CREATE OR JOIN A ROOM", onClick = onRooms, modifier = Modifier.fillMaxWidth())
-            Spacer(Modifier.height(28.dp)); Text("CHOOSE YOUR PACK", fontWeight = FontWeight.Bold, color = Muted, fontSize = 12.sp, letterSpacing = 1.4.sp)
-            Spacer(Modifier.height(10.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("general" to "General", "movies" to "Movies", "music" to "Music").forEach { (id, label) ->
-                    val active = selectedPack == id
-                    Text(label, color = if (active) Black else Muted, fontWeight = FontWeight.Bold, fontSize = 12.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).background(if (active) Neon else Surface).clickable { selectedPack = id }.padding(vertical = 13.dp))
-                }
-            }
-            Spacer(Modifier.height(12.dp)); NrgButton(text = "OPEN PACK STORE", onClick = onPackStore, modifier = Modifier.fillMaxWidth())
             Spacer(Modifier.height(28.dp)); Text("TOP PLAYERS", fontWeight = FontWeight.Bold, color = Muted, fontSize = 12.sp, letterSpacing = 1.4.sp)
             Spacer(Modifier.height(10.dp))
             Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth()) {
@@ -1660,6 +1650,7 @@ fun RoomScreen(onBack: () -> Unit, onAccount: () -> Unit, onGlobalMix: () -> Uni
     var friends by remember { mutableStateOf<List<FriendProfile>>(emptyList()) }
     var errorMessage by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    var selectedPack by remember { mutableStateOf("general") }
     var syncAttempt by remember { mutableIntStateOf(0) }
     LaunchedEffect(user?.uid) { user?.let { FriendsStore.loadFriends(it) { friends = it } } }
     LaunchedEffect(initialCode) { if (initialCode.isNotBlank() && roomCode == null) codeInput = initialCode }
@@ -1712,7 +1703,17 @@ fun RoomScreen(onBack: () -> Unit, onAccount: () -> Unit, onGlobalMix: () -> Uni
             Text("${players.size} player${if (players.size == 1) "" else "s"} connected", color = Muted, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 22.dp))
             LazyColumn(contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 20.dp), modifier = Modifier.weight(1f).padding(top = 8.dp)) { items(players) { player -> Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable { onProfile(player.uid) }) { Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) { PlayerAvatar(player.avatar, Modifier.size(42.dp).clip(CircleShape)); Spacer(Modifier.width(12.dp)); Text(player.name, color = Ink, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f)); Text("VIEW", color = Neon, fontWeight = FontWeight.Bold, fontSize = 10.sp) } } } }
             if (friends.isNotEmpty()) { Text("INVITE FRIENDS", color = Muted, fontWeight = FontWeight.Bold, fontSize = 12.sp, letterSpacing = 1.2.sp, modifier = Modifier.padding(bottom = 4.dp)); Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) { friends.take(3).forEach { friend -> TextButton(onClick = { FriendsStore.invite(user, friend.uid, roomCode ?: "", context) { errorMessage = it ?: "Invite sent to ${friend.name}." } }) { Text("INVITE ${friend.name.take(10)}", color = Neon, fontWeight = FontWeight.Bold, fontSize = 10.sp) } } } }
-            if (session?.hostUid == user.uid) NrgButton(text = "START MATCH", onClick = { RoomStore.start(roomCode ?: "", user, QuestionBank.load(context, "general").take(5)) { errorMessage = it ?: "" } }, modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp))
+            if (session?.hostUid == user.uid) {
+                Text("CHOOSE YOUR PACK", color = Muted, fontWeight = FontWeight.Bold, fontSize = 12.sp, letterSpacing = 1.4.sp, modifier = Modifier.padding(top = 4.dp, bottom = 8.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("general" to "General", "movies" to "Movies", "music" to "Music").forEach { (id, label) ->
+                        val active = selectedPack == id
+                        Text(label, color = if (active) Black else Muted, fontWeight = FontWeight.Bold, fontSize = 11.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).background(if (active) Neon else Surface).clickable { selectedPack = id }.padding(vertical = 13.dp))
+                    }
+                }
+                Text("${selectedPack.replaceFirstChar { it.uppercase() }} pack · 5 questions", color = Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 7.dp, bottom = 10.dp))
+                NrgButton(text = "START ${selectedPack.uppercase()} MATCH", onClick = { RoomStore.start(roomCode ?: "", user, QuestionBank.load(context, selectedPack).take(5)) { errorMessage = it ?: "" } }, modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp))
+            }
             Text("The host starts the shared five-question round.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(bottom = 12.dp))
             NrgButton(text = "LEAVE ROOM", onClick = { roomCode?.let { RoomStore.leave(it, user) }; ActiveRoomStore.clear(context); roomCode = null; players = emptyList(); session = null }, modifier = Modifier.fillMaxWidth())
         }
