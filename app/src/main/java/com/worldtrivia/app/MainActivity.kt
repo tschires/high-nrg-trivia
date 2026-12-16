@@ -123,6 +123,10 @@ private val Canvas = Black
 private val Surface = Color(0xFF14111A)
 private val Muted = Color(0xFFAAA2B4)
 private val Coral = Neon
+private const val ADMIN_EMAIL = "tschires@gmail.com"
+
+private fun isAdminAccount(user: FirebaseUser?): Boolean =
+    user?.email?.equals(ADMIN_EMAIL, ignoreCase = true) == true
 
 data class Question(
     val category: String,
@@ -1483,7 +1487,7 @@ fun ProfileScreen(onTab: (String) -> Unit, onSettings: () -> Unit, onAvatar: () 
                 accountUser?.let { NrgButton(text = "SHARE PROFILE / INVITE TO PLAY", onClick = { shareProfile(context, it.uid, playerName) }, modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) }
                 NrgButton(text = if (FirebaseAuth.getInstance().currentUser == null) "CREATE PLAYER ACCOUNT" else "MANAGE PLAYER ACCOUNT", onClick = onAccount, modifier = Modifier.fillMaxWidth().padding(top = 10.dp))
                 NrgButton(text = "FRIENDS & INVITES", onClick = onFriends, modifier = Modifier.fillMaxWidth().padding(top = 10.dp))
-                if (accountUser?.email == "tschires@gmail.com") NrgButton(text = "ADMIN QUESTION TOOLS", onClick = onAdmin, modifier = Modifier.fillMaxWidth().padding(top = 10.dp))
+                if (isAdminAccount(accountUser)) NrgButton(text = "ADMIN QUESTION TOOLS", onClick = onAdmin, modifier = Modifier.fillMaxWidth().padding(top = 10.dp))
                 Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Purple), modifier = Modifier.fillMaxWidth().padding(top = 24.dp)) { Column(Modifier.padding(20.dp)) { Text("CURRENT STREAK", color = Neon, fontWeight = FontWeight.Bold, fontSize = 11.sp); Text("${stats.streak} games", color = Ink, fontWeight = FontWeight.Black, fontSize = 32.sp); Text("Keep playing to build your streak.", color = Muted); LinearProgressIndicator(progress = { (stats.streak.coerceAtMost(10) / 10f) }, modifier = Modifier.fillMaxWidth().padding(top = 14.dp).height(8.dp).clip(CircleShape), color = Neon, trackColor = DarkPurple) } }
                 Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth().padding(top = 14.dp)) { Column(Modifier.padding(18.dp)) { Row(verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text("PLAYER LEVEL", color = Neon, fontWeight = FontWeight.Black, fontSize = 12.sp); Text("LEVEL ${stats.level}", color = Ink, fontWeight = FontWeight.Black, fontSize = 28.sp); Text("${stats.xp} XP", color = Muted, fontSize = 12.sp) }; Text("${(stats.levelProgress * 100).toInt()}%", color = Neon, fontWeight = FontWeight.Black, fontSize = 20.sp) }; LinearProgressIndicator(progress = { stats.levelProgress }, modifier = Modifier.fillMaxWidth().padding(top = 12.dp).height(8.dp).clip(CircleShape), color = Neon, trackColor = DarkPurple) } }
                 Row(Modifier.fillMaxWidth().padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) { listOf(stats.points.toString() to "Total points", (if (stats.answered == 0) 0 else stats.correct * 100 / stats.answered).toString() + "%" to "Accuracy").forEach { (value, label) -> Card(Modifier.weight(1f), shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Surface)) { Column(Modifier.padding(16.dp)) { Text(value, color = Neon, fontWeight = FontWeight.Black, fontSize = 22.sp); Text(label, color = Muted, fontSize = 11.sp) } } } }
@@ -2123,19 +2127,119 @@ fun SettingsScreen(onBack: () -> Unit) {
 private fun AdminToolsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val user = FirebaseAuth.getInstance().currentUser
+    val db = remember { FirebaseFirestore.getInstance() }
+    var tab by remember { mutableStateOf("questions") }
+    var message by remember { mutableStateOf("") }
+    var drafts by remember { mutableStateOf<List<Map<String, String>>>(emptyList()) }
+    var selectedDraftId by remember { mutableStateOf("") }
     var pack by remember { mutableStateOf("general") }
+    var category by remember { mutableStateOf("General") }
     var question by remember { mutableStateOf("") }
     var answer by remember { mutableStateOf("") }
-    var message by remember { mutableStateOf("") }
-    Column(Modifier.fillMaxSize().padding(horizontal = 22.dp).verticalScroll(rememberScrollState())) {
+    var aliases by remember { mutableStateOf("") }
+    var source by remember { mutableStateOf("High NRG Trivia") }
+    var packName by remember { mutableStateOf("General") }
+    var packDescription by remember { mutableStateOf("Mixed trivia for everyone") }
+    var packEnabled by remember { mutableStateOf(true) }
+    val standardPacks = listOf("general", "movies", "music", "sports", "science", "history", "gaming")
+    val fieldColors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Neon, unfocusedBorderColor = Muted, focusedLabelColor = Neon, cursorColor = Neon, focusedTextColor = Ink, unfocusedTextColor = Ink)
+
+    fun loadDrafts() {
+        db.collection("questionDrafts").get().addOnSuccessListener { snapshot ->
+            drafts = snapshot.documents.map { doc ->
+                mapOf(
+                    "id" to doc.id,
+                    "pack" to (doc.getString("pack") ?: "general"),
+                    "category" to (doc.getString("category") ?: "General"),
+                    "question" to (doc.getString("question") ?: ""),
+                    "answer" to (doc.getString("answer") ?: ""),
+                    "aliases" to (doc.getString("aliases") ?: ""),
+                    "source" to (doc.getString("source") ?: "High NRG Trivia"),
+                    "status" to (doc.getString("status") ?: "draft")
+                )
+            }.sortedByDescending { it["id"] }
+        }.addOnFailureListener { message = friendlyError(it, "Could not load question drafts.") }
+    }
+
+    fun loadPackConfig(id: String) {
+        pack = id
+        packName = packLabel(id)
+        packDescription = "Mixed trivia for ${packLabel(id)} fans"
+        packEnabled = true
+        db.collection("packCatalog").document(id).get().addOnSuccessListener { doc ->
+            packName = doc.getString("name") ?: packLabel(id)
+            packDescription = doc.getString("description") ?: "Mixed trivia for ${packLabel(id)} fans"
+            packEnabled = doc.getBoolean("enabled") ?: true
+        }
+    }
+
+    LaunchedEffect(tab) { if (tab == "questions") loadDrafts() else loadPackConfig(pack) }
+
+    if (!isAdminAccount(user)) {
+        Column(Modifier.fillMaxSize().padding(22.dp)) {
+            Spacer(Modifier.height(32.dp)); Row(verticalAlignment = Alignment.CenterVertically) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Ink, modifier = Modifier.size(24.dp).clickable { onBack() }); Spacer(Modifier.width(14.dp)); Text("ADMIN TOOLS", color = Neon, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp) }
+            Text("Admin access required.", color = Ink, fontWeight = FontWeight.Black, fontSize = 28.sp, modifier = Modifier.padding(top = 28.dp)); Text("This account is not allowed to manage packs or questions.", color = Muted, modifier = Modifier.padding(top = 8.dp))
+        }
+        return
+    }
+
+    Column(Modifier.fillMaxSize().padding(horizontal = 22.dp)) {
         Spacer(Modifier.height(32.dp)); Row(verticalAlignment = Alignment.CenterVertically) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Ink, modifier = Modifier.size(24.dp).clickable { onBack() }); Spacer(Modifier.width(14.dp)); Text("ADMIN TOOLS", color = Neon, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp) }
-        Text("Question editor", color = Ink, fontWeight = FontWeight.Black, fontSize = 32.sp, modifier = Modifier.padding(top = 22.dp)); Text("Save draft questions and manage pack categories.", color = Muted, modifier = Modifier.padding(top = 6.dp))
-        Text("PACK", color = Muted, fontWeight = FontWeight.Bold, fontSize = 11.sp, modifier = Modifier.padding(top = 22.dp, bottom = 8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { listOf("general", "movies", "music", "sports", "science", "history", "gaming").forEach { id -> Text(packLabel(id), color = if (pack == id) Black else packColor(id), fontWeight = FontWeight.Bold, fontSize = 10.sp, modifier = Modifier.clip(RoundedCornerShape(12.dp)).background(if (pack == id) Neon else Surface).clickable { pack = id }.padding(horizontal = 10.dp, vertical = 10.dp)) } }
-        OutlinedTextField(value = question, onValueChange = { question = it }, label = { Text("Question") }, minLines = 3, modifier = Modifier.fillMaxWidth().padding(top = 16.dp), colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Neon, unfocusedBorderColor = Muted, focusedLabelColor = Neon, cursorColor = Neon, focusedTextColor = Ink, unfocusedTextColor = Ink))
-        OutlinedTextField(value = answer, onValueChange = { answer = it }, label = { Text("Correct answer") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 10.dp), colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Neon, unfocusedBorderColor = Muted, focusedLabelColor = Neon, cursorColor = Neon, focusedTextColor = Ink, unfocusedTextColor = Ink))
-        Spacer(Modifier.height(12.dp)); NrgButton(text = "SAVE QUESTION DRAFT", enabled = question.isNotBlank() && answer.isNotBlank(), onClick = { user?.let { FirebaseFirestore.getInstance().collection("questionDrafts").add(mapOf("pack" to pack, "question" to question.trim(), "answer" to answer.trim(), "createdBy" to it.uid, "createdAt" to com.google.firebase.firestore.FieldValue.serverTimestamp())).addOnSuccessListener { question = ""; answer = ""; message = "Draft saved." }.addOnFailureListener { message = friendlyError(it, "Could not save the draft.") } } }, modifier = Modifier.fillMaxWidth())
-        if (message.isNotBlank()) Text(message, color = Neon, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp)); Spacer(Modifier.height(18.dp)); Text("Drafts are stored separately until you approve and publish a pack update.", color = Muted, fontSize = 12.sp); Spacer(Modifier.height(24.dp))
+        Text("Run the trivia desk.", color = Ink, fontWeight = FontWeight.Black, fontSize = 32.sp, modifier = Modifier.padding(top = 22.dp)); Text("Draft questions, publish reviewable entries, and tune pack details.", color = Muted, modifier = Modifier.padding(top = 6.dp))
+        Row(Modifier.fillMaxWidth().padding(top = 18.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("questions" to "QUESTIONS", "packs" to "PACK MANAGER").forEach { (id, label) -> Text(label, color = if (tab == id) Black else Neon, fontWeight = FontWeight.Black, fontSize = 11.sp, modifier = Modifier.clip(RoundedCornerShape(14.dp)).background(if (tab == id) Neon else Surface).clickable { tab = id }.padding(horizontal = 14.dp, vertical = 12.dp)) }
+        }
+        if (tab == "questions") {
+            LazyColumn(contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 28.dp), modifier = Modifier.weight(1f).padding(top = 12.dp)) {
+                item {
+                    Text("PACK", color = Muted, fontWeight = FontWeight.Bold, fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp, bottom = 8.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { items(standardPacks) { id -> Text("${packIcon(id)} ${packLabel(id)}", color = if (pack == id) Black else packColor(id), fontWeight = FontWeight.Bold, fontSize = 10.sp, modifier = Modifier.clip(RoundedCornerShape(12.dp)).background(if (pack == id) Neon else Surface).clickable { pack = id }.padding(horizontal = 10.dp, vertical = 10.dp)) } }
+                    OutlinedTextField(value = category, onValueChange = { category = it }, label = { Text("Category") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 14.dp), colors = fieldColors)
+                    OutlinedTextField(value = question, onValueChange = { question = it }, label = { Text("Question") }, minLines = 3, modifier = Modifier.fillMaxWidth().padding(top = 10.dp), colors = fieldColors)
+                    OutlinedTextField(value = answer, onValueChange = { answer = it }, label = { Text("Correct answer") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 10.dp), colors = fieldColors)
+                    OutlinedTextField(value = aliases, onValueChange = { aliases = it }, label = { Text("Accepted answers") }, placeholder = { Text("telegraph, the telegraph") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 10.dp), colors = fieldColors)
+                    OutlinedTextField(value = source, onValueChange = { source = it }, label = { Text("Source / note") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 10.dp), colors = fieldColors)
+                    Spacer(Modifier.height(12.dp)); Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        NrgButton(text = if (selectedDraftId.isBlank()) "SAVE DRAFT" else "UPDATE DRAFT", enabled = question.isNotBlank() && answer.isNotBlank(), onClick = {
+                            user.let { current ->
+                                val data = mapOf("pack" to pack, "category" to category.trim(), "question" to question.trim(), "answer" to answer.trim(), "aliases" to aliases.trim(), "source" to source.trim(), "createdBy" to current!!.uid, "status" to "draft", "updatedAt" to com.google.firebase.firestore.FieldValue.serverTimestamp())
+                                val task = if (selectedDraftId.isBlank()) db.collection("questionDrafts").add(data) else db.collection("questionDrafts").document(selectedDraftId).set(data, SetOptions.merge())
+                                task.addOnSuccessListener { message = if (selectedDraftId.isBlank()) "Draft saved." else "Draft updated."; selectedDraftId = ""; question = ""; answer = ""; aliases = ""; category = "General"; source = "High NRG Trivia"; loadDrafts() }.addOnFailureListener { message = friendlyError(it, "Could not save the draft.") }
+                            }
+                        }, modifier = Modifier.weight(1f))
+                        if (selectedDraftId.isNotBlank()) OutlinedButton(onClick = { selectedDraftId = ""; question = ""; answer = ""; aliases = ""; message = "New draft ready." }, modifier = Modifier.weight(.7f), colors = ButtonDefaults.outlinedButtonColors(contentColor = Neon)) { Text("CANCEL") }
+                    }
+                    if (message.isNotBlank()) Text(message, color = Neon, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp))
+                    Text("QUESTION DRAFTS", color = Muted, fontWeight = FontWeight.Bold, fontSize = 12.sp, letterSpacing = 1.2.sp, modifier = Modifier.padding(top = 22.dp, bottom = 6.dp))
+                }
+                if (drafts.isEmpty()) item { Text("No drafts yet. Add the first question above.", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 12.dp)) }
+                items(drafts) { draft ->
+                    Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
+                        Column(Modifier.padding(14.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) { Text("${packIcon(draft["pack"].orEmpty())} ${packLabel(draft["pack"].orEmpty())}", color = packColor(draft["pack"].orEmpty()), fontWeight = FontWeight.Bold, fontSize = 11.sp, modifier = Modifier.weight(1f)); Text(draft["status"].orEmpty().uppercase(), color = if (draft["status"] == "published") Neon else Muted, fontWeight = FontWeight.Black, fontSize = 10.sp) }
+                            Text(draft["question"].orEmpty(), color = Ink, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 8.dp)); Text("Answer: ${draft["answer"].orEmpty()}", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.padding(top = 10.dp)) {
+                                TextButton(onClick = { selectedDraftId = draft["id"].orEmpty(); pack = draft["pack"] ?: "general"; category = draft["category"] ?: "General"; question = draft["question"] ?: ""; answer = draft["answer"] ?: ""; aliases = draft["aliases"] ?: ""; source = draft["source"] ?: "High NRG Trivia" }) { Text("EDIT", color = Neon, fontWeight = FontWeight.Bold) }
+                                TextButton(onClick = { db.collection("questionDrafts").document(draft["id"].orEmpty()).delete().addOnSuccessListener { message = "Draft deleted."; loadDrafts() }.addOnFailureListener { message = friendlyError(it, "Could not delete the draft.") } }) { Text("DELETE", color = Color(0xFFFF6B6B), fontWeight = FontWeight.Bold) }
+                                if (draft["status"] != "published") TextButton(onClick = { val published: Map<String, Any> = mapOf("pack" to draft["pack"].orEmpty(), "category" to draft["category"].orEmpty(), "question" to draft["question"].orEmpty(), "answer" to draft["answer"].orEmpty(), "aliases" to draft["aliases"].orEmpty(), "source" to draft["source"].orEmpty(), "status" to "published", "publishedAt" to com.google.firebase.firestore.FieldValue.serverTimestamp(), "publishedBy" to user!!.uid); db.collection("publishedQuestions").add(published).addOnSuccessListener { db.collection("questionDrafts").document(draft["id"].orEmpty()).update("status", "published").addOnSuccessListener { message = "Question published."; loadDrafts() } }.addOnFailureListener { message = friendlyError(it, "Could not publish the question.") } }) { Text("PUBLISH", color = Neon, fontWeight = FontWeight.Bold) }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(top = 12.dp)) {
+                Text("PACK CATALOG", color = Muted, fontWeight = FontWeight.Bold, fontSize = 12.sp, letterSpacing = 1.2.sp, modifier = Modifier.padding(top = 8.dp, bottom = 8.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { items(standardPacks) { id -> Text("${packIcon(id)} ${packLabel(id)}", color = if (pack == id) Black else packColor(id), fontWeight = FontWeight.Bold, fontSize = 10.sp, modifier = Modifier.clip(RoundedCornerShape(12.dp)).background(if (pack == id) Neon else Surface).clickable { loadPackConfig(id) }.padding(horizontal = 10.dp, vertical = 10.dp)) } }
+                OutlinedTextField(value = packName, onValueChange = { packName = it }, label = { Text("Display name") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 16.dp), colors = fieldColors)
+                OutlinedTextField(value = packDescription, onValueChange = { packDescription = it }, label = { Text("Description") }, minLines = 2, modifier = Modifier.fillMaxWidth().padding(top = 10.dp), colors = fieldColors)
+                Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text("Available to players", color = Ink, fontWeight = FontWeight.Bold); Text("Disabled packs remain in the catalog but cannot be selected.", color = Muted, fontSize = 12.sp) }; Switch(checked = packEnabled, onCheckedChange = { packEnabled = it }, colors = SwitchDefaults.colors(checkedThumbColor = Black, checkedTrackColor = Neon, uncheckedThumbColor = Muted, uncheckedTrackColor = DarkPurple)) }
+                NrgButton(text = "SAVE PACK SETTINGS", onClick = { db.collection("packCatalog").document(pack).set(mapOf("id" to pack, "name" to packName.trim(), "description" to packDescription.trim(), "enabled" to packEnabled, "updatedBy" to user!!.uid, "updatedAt" to com.google.firebase.firestore.FieldValue.serverTimestamp()), SetOptions.merge()).addOnSuccessListener { message = "Pack settings saved." }.addOnFailureListener { message = friendlyError(it, "Could not save pack settings.") } }, modifier = Modifier.fillMaxWidth().padding(top = 16.dp))
+                if (message.isNotBlank()) Text(message, color = Neon, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp))
+                Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth().padding(top = 18.dp)) { Column(Modifier.padding(16.dp)) { Text("HOW PACKS GO LIVE", color = Neon, fontWeight = FontWeight.Black, fontSize = 13.sp); Text("Use the Questions tab to draft and publish questions. Pack settings control the name, description, and availability shown to players. The built-in question files remain the gameplay fallback until cloud question sync is enabled.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp)) } }
+                Spacer(Modifier.height(28.dp))
+            }
+        }
     }
 }
 
