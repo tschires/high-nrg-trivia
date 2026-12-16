@@ -20,3 +20,8 @@ Download the APK from the repository's Releases page, enable installation from u
 ## Next product layer
 
 Add anonymous player identity, matchmaking rooms, a websocket-backed question clock, a question/content service, and persistent player streaks.
+
+## Legal
+
+- [Privacy Policy](docs/privacy-policy.md)
+- [Terms of Service](docs/terms-of-service.md)
