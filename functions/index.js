@@ -241,6 +241,7 @@ exports.joinGlobalMix = onCall(async (request) => {
   const uid = request.auth.uid;
   const name = String(request.data?.name || "Player").slice(0, 40);
   const avatar = String(request.data?.avatar || "avatar_neon_runner").slice(0, 80);
+  const forceNew = request.data?.forceNew === true;
   const questions = Array.isArray(request.data?.questions) ? request.data.questions : [];
   const questionCount = questions.length;
   if (![GLOBAL_MATCH_QUESTIONS, LEGACY_GLOBAL_MATCH_QUESTIONS].includes(questionCount)) {
@@ -254,7 +255,7 @@ exports.joinGlobalMix = onCall(async (request) => {
   const rooms = await db.collection("rooms").where("visibility", "==", "global").get();
   await Promise.all(rooms.docs.map((room) => pruneStaleGlobalPlayers(room.ref, room.data())));
   const candidates = rooms.docs
-    .filter((doc) => canJoin(doc.data()) && firstQuestionForJoin(doc.data()) < questionCount)
+    .filter((doc) => !forceNew && canJoin(doc.data()) && firstQuestionForJoin(doc.data()) < questionCount)
     .sort((a, b) => Number(a.data().roomNumber || 0) - Number(b.data().roomNumber || 0));
 
   // Prefer the player's previous room, including when their slot makes it full.

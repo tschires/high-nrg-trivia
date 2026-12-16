@@ -817,14 +817,14 @@ private object RoomStore {
             .addOnFailureListener { onComplete("", friendlyError(it, "The answer is still syncing. Please try again.")) }
     }
 
-    fun joinGlobal(name: String, avatar: String, questions: List<Question>, onComplete: (GlobalRoomEntry?, String?) -> Unit) {
+    fun joinGlobal(name: String, avatar: String, questions: List<Question>, forceNew: Boolean = false, onComplete: (GlobalRoomEntry?, String?) -> Unit) {
         val packed = questions.map { question ->
             mapOf("category" to question.category, "text" to question.text,
                 "answer" to question.answers[question.correct], "source" to question.source,
                 "acceptedAnswers" to question.acceptedAnswers)
         }
         FirebaseFunctions.getInstance().getHttpsCallable("joinGlobalMix")
-            .call(mapOf("name" to name, "avatar" to if (avatar.startsWith("uri:")) "avatar_neon_runner" else avatar, "questions" to packed))
+            .call(mapOf("name" to name, "avatar" to if (avatar.startsWith("uri:")) "avatar_neon_runner" else avatar, "questions" to packed, "forceNew" to forceNew))
             .addOnSuccessListener { result ->
                 val data = result.data as? Map<*, *>
                 val roomId = data?.get("roomId") as? String
@@ -1515,6 +1515,7 @@ private fun GlobalMixScreen(onBack: () -> Unit, onProfile: (String) -> Unit) {
     var session by remember { mutableStateOf<RoomSession?>(null) }
     var roomEntry by remember { mutableStateOf<GlobalRoomEntry?>(null) }
     var joinAttempt by remember { mutableIntStateOf(0) }
+    var startFreshNextGame by remember { mutableStateOf(false) }
     var syncAttempt by remember { mutableIntStateOf(0) }
     val roomCode = roomEntry?.code
     var errorMessage by remember { mutableStateOf("") }
@@ -1526,10 +1527,12 @@ private fun GlobalMixScreen(onBack: () -> Unit, onProfile: (String) -> Unit) {
             session = null
             errorMessage = ""
             val questions = withContext(Dispatchers.IO) { QuestionBank.load(context, "general", limit = 100) }
-            RoomStore.joinGlobal(ProfileStore.name(context), ProfileStore.avatar(context), questions) { entry, error ->
+            val forceNew = startFreshNextGame
+            RoomStore.joinGlobal(ProfileStore.name(context), ProfileStore.avatar(context), questions, forceNew = forceNew) { entry, error ->
                 if (attempt != joinAttempt) return@joinGlobal
                 roomEntry = entry
                 errorMessage = error ?: ""
+                if (error == null) startFreshNextGame = false
             }
         }
     }
@@ -1590,7 +1593,15 @@ private fun GlobalMixScreen(onBack: () -> Unit, onProfile: (String) -> Unit) {
             session?.let { current ->
                 MultiplayerMatchScreen(code = roomCode, user = user, players = players, session = current,
                     global = true, onProfile = onProfile, onLeave = { RoomStore.leave(roomCode, user); onBack() },
-                    firstQuestionIndex = roomEntry?.firstQuestionIndex ?: 0, onSync = { syncAttempt++ })
+                    firstQuestionIndex = roomEntry?.firstQuestionIndex ?: 0, onSync = { syncAttempt++ }, onNextGame = {
+                        RoomStore.leave(roomCode, user)
+                        roomEntry = null
+                        session = null
+                        players = emptyList()
+                        errorMessage = ""
+                        startFreshNextGame = true
+                        joinAttempt++
+                    })
             }
         }
         Spacer(Modifier.weight(1f)); Spacer(Modifier.height(24.dp))
@@ -1670,7 +1681,7 @@ fun RoomScreen(onBack: () -> Unit, onAccount: () -> Unit, onGlobalMix: () -> Uni
 }
 
 @Composable
-private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: List<RoomPlayer>, session: RoomSession, global: Boolean, onProfile: (String) -> Unit, onLeave: () -> Unit, firstQuestionIndex: Int = 0, onSync: () -> Unit = {}) {
+private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: List<RoomPlayer>, session: RoomSession, global: Boolean, onProfile: (String) -> Unit, onLeave: () -> Unit, firstQuestionIndex: Int = 0, onSync: () -> Unit = {}, onNextGame: () -> Unit = {}) {
     val context = LocalContext.current
     var typedAnswer by remember { mutableStateOf("") }
     var submitted by remember { mutableStateOf(false) }
@@ -1683,6 +1694,7 @@ private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: Li
     var answeredPlayers by remember(code, session.startedAt, session.questionIndex) { mutableStateOf(emptySet<String>()) }
     var rematching by remember { mutableStateOf(false) }
     var nextQuestionCountdown by remember(code, session.questionIndex, session.startedAt) { mutableIntStateOf(0) }
+    var nextGameSeconds by remember(code, session.status) { mutableIntStateOf(10) }
     var errorMessage by remember { mutableStateOf("") }
     var progressionError by remember(code, session.startedAt, session.hostUid) { mutableStateOf("") }
     var reportOpen by remember { mutableStateOf(false) }
@@ -1752,6 +1764,16 @@ private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: Li
             FirebaseAuth.getInstance().currentUser?.let { ProfileCloudStore.save(context, it); ProfileCloudStore.recordMatch(it, if (global) "global" else "private", score, score / 100, session.questions.size) }
         }
     }
+    LaunchedEffect(code, global, session.status) {
+        if (global && session.status == "results") {
+            nextGameSeconds = 10
+            repeat(10) {
+                delay(1_000)
+                nextGameSeconds = (9 - it).coerceAtLeast(0)
+            }
+            onNextGame()
+        }
+    }
     if (global && session.status == "paused") {
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
             Spacer(Modifier.height(34.dp)); Text("GLOBAL MIX PAUSED", color = Neon, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp)
@@ -1765,7 +1787,12 @@ private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: Li
             Spacer(Modifier.height(24.dp)); Text("MATCH COMPLETE", color = Neon, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp)
             Text(if (global) "Global Mix" else "Room $code", color = Ink, fontWeight = FontWeight.Black, fontSize = 30.sp, modifier = Modifier.padding(top = 12.dp))
             Text("Your score", color = Muted, modifier = Modifier.padding(top = 24.dp)); Text(score.toString(), color = Neon, fontWeight = FontWeight.Black, fontSize = 48.sp)
-            Spacer(Modifier.height(24.dp)); if (!global && isHost) NrgButton(text = if (rematching) "STARTING…" else "REMATCH", enabled = !rematching, onClick = { rematching = true; RoomStore.rematch(code, user, QuestionBank.load(context, "general").take(5)) { errorMessage = it ?: ""; rematching = false } }, modifier = Modifier.fillMaxWidth())
+            if (global) {
+                Text("Next Global Mix starts in ${nextGameSeconds}s", color = Muted, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 18.dp))
+                Spacer(Modifier.height(12.dp)); NrgButton(text = "JOIN NEXT GAME", onClick = onNextGame, modifier = Modifier.fillMaxWidth())
+            } else if (isHost) {
+                Spacer(Modifier.height(24.dp)); NrgButton(text = if (rematching) "STARTING…" else "REMATCH", enabled = !rematching, onClick = { rematching = true; RoomStore.rematch(code, user, QuestionBank.load(context, "general").take(5)) { errorMessage = it ?: ""; rematching = false } }, modifier = Modifier.fillMaxWidth())
+            }
             if (!global && isHost) Spacer(Modifier.height(10.dp)); NrgButton(text = "LEAVE MATCH", onClick = onLeave, modifier = Modifier.fillMaxWidth())
         }
         return
