@@ -27,6 +27,34 @@ exports.notifyFriendRequest = onDocumentCreated("friendRequests/{userId}/incomin
   return null;
 });
 
+exports.acceptFriendRequest = onCall(async (request) => {
+  if (!request.auth) throw new HttpsError("unauthenticated", "Sign in to accept friend requests.");
+  const fromUid = String(request.data?.fromUid || "");
+  if (!fromUid || fromUid === request.auth.uid) throw new HttpsError("invalid-argument", "That friend request is invalid.");
+  const userUid = request.auth.uid;
+  const requestRef = db.collection("friendRequests").doc(userUid).collection("incoming").doc(fromUid);
+  const currentProfileRef = db.collection("profiles").doc(userUid);
+  const senderProfileRef = db.collection("profiles").doc(fromUid);
+  const currentFriendRef = db.collection("friends").doc(userUid).collection("list").doc(fromUid);
+  const senderFriendRef = db.collection("friends").doc(fromUid).collection("list").doc(userUid);
+  await db.runTransaction(async (transaction) => {
+    const friendRequest = await transaction.get(requestRef);
+    if (!friendRequest.exists) throw new HttpsError("not-found", "That friend request is no longer available.");
+    const currentProfile = await transaction.get(currentProfileRef);
+    const senderProfile = await transaction.get(senderProfileRef);
+    const current = currentProfile.data() || {};
+    const sender = senderProfile.data() || {};
+    const currentName = String(current.name || "Player");
+    const currentAvatar = String(current.avatar || "avatar_neon_runner");
+    const senderName = String(sender.name || friendRequest.get("name") || "Player");
+    const senderAvatar = String(sender.avatar || friendRequest.get("avatar") || "avatar_neon_runner");
+    transaction.set(currentFriendRef, { name: senderName, avatar: senderAvatar, matchesPlayed: 0, friendshipLevel: 1, addedAt: FieldValue.serverTimestamp() }, { merge: true });
+    transaction.set(senderFriendRef, { name: currentName, avatar: currentAvatar, matchesPlayed: 0, friendshipLevel: 1, addedAt: FieldValue.serverTimestamp() }, { merge: true });
+    transaction.delete(requestRef);
+  });
+  return { ok: true };
+});
+
 function normalize(value) {
   return String(value || "")
     .trim()

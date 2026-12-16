@@ -530,11 +530,10 @@ private object FriendsStore {
         }
     }
     fun accept(user: FirebaseUser, request: FriendRequest, context: Context, onComplete: (String?) -> Unit) {
-        val batch = db.batch()
-        batch.set(db.collection("friends").document(user.uid).collection("list").document(request.uid), mapOf("name" to request.name, "avatar" to request.avatar, "matchesPlayed" to 0, "friendshipLevel" to 1))
-        batch.set(db.collection("friends").document(request.uid).collection("list").document(user.uid), mapOf("name" to ProfileStore.name(context), "avatar" to ProfileStore.avatar(context), "matchesPlayed" to 0, "friendshipLevel" to 1))
-        batch.delete(db.collection("friendRequests").document(user.uid).collection("incoming").document(request.uid))
-        batch.commit().addOnSuccessListener { onComplete(null) }.addOnFailureListener { onComplete(it.localizedMessage ?: "Could not accept request.") }
+        FirebaseFunctions.getInstance().getHttpsCallable("acceptFriendRequest")
+            .call(mapOf("fromUid" to request.uid))
+            .addOnSuccessListener { onComplete(null) }
+            .addOnFailureListener { onComplete(it.localizedMessage ?: "Could not accept request.") }
     }
     fun invite(user: FirebaseUser, friendUid: String, roomCode: String, context: Context) {
         db.collection("roomInvites").document(friendUid).collection("inbox").document(roomCode).set(mapOf("roomCode" to roomCode, "fromUid" to user.uid, "fromName" to ProfileStore.name(context)))
