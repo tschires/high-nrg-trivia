@@ -114,7 +114,7 @@ private data class PlayerStats(val localGames: Int, val localPoints: Int, val lo
 }
 private data class AppSettings(val sound: Boolean, val haptics: Boolean)
 private data class ProfilePrivacy(val publicProfile: Boolean, val showAge: Boolean, val showLocation: Boolean, val showBio: Boolean)
-private data class CloudRanking(val uid: String, val name: String, val localPoints: Int, val globalPoints: Int, val totalPoints: Int, val avatar: String)
+private data class CloudRanking(val uid: String, val name: String, val localPoints: Int, val globalPoints: Int, val totalPoints: Int, val weeklyPoints: Int, val monthlyPoints: Int, val avatar: String)
 private data class MatchRecord(val mode: String, val score: Int, val correct: Int, val total: Int, val createdAt: Long)
 private data class Achievement(val title: String, val detail: String, val unlocked: Boolean)
 
@@ -214,6 +214,18 @@ private object StatsStore {
             .putInt("xp", stats.xp)
             .apply()
     }
+}
+
+private object SeasonStore {
+    private const val PREFS = "high_nrg_seasons"
+    private fun keys(): Pair<String, String> {
+        val now = java.time.LocalDate.now()
+        val week = "${now.year}-W${now.get(java.time.temporal.WeekFields.ISO.weekOfWeekBasedYear())}"
+        return week to "${now.year}-${now.monthValue}"
+    }
+    fun weekly(context: Context): Int { val (week, _) = keys(); val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE); return if (prefs.getString("week_key", "") == week) prefs.getInt("week_points", 0) else 0 }
+    fun monthly(context: Context): Int { val (_, month) = keys(); val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE); return if (prefs.getString("month_key", "") == month) prefs.getInt("month_points", 0) else 0 }
+    fun add(context: Context, points: Int) { val (week, month) = keys(); val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE); prefs.edit().putString("week_key", week).putString("month_key", month).putInt("week_points", weekly(context) + points).putInt("month_points", monthly(context) + points).apply() }
 }
 
 private object ProfileStore {
@@ -320,6 +332,8 @@ private object ProfileCloudStore {
             "streak" to stats.streak,
             "xp" to stats.xp,
             "level" to stats.level,
+            "weeklyPoints" to SeasonStore.weekly(context),
+            "monthlyPoints" to SeasonStore.monthly(context),
             "publicProfile" to privacy.publicProfile,
             "showAge" to privacy.showAge,
             "showLocation" to privacy.showLocation,
@@ -364,7 +378,7 @@ private object ProfileCloudStore {
                 onComplete(snapshot.documents.map { doc ->
                     val local = doc.getLong("localPoints")?.toInt() ?: doc.getLong("points")?.toInt() ?: 0
                     val global = doc.getLong("globalPoints")?.toInt() ?: 0
-                    CloudRanking(doc.id, doc.getString("name") ?: "Player", local, global, local + global, doc.getString("avatar") ?: "avatar_neon_runner")
+                    CloudRanking(doc.id, doc.getString("name") ?: "Player", local, global, local + global, doc.getLong("weeklyPoints")?.toInt() ?: 0, doc.getLong("monthlyPoints")?.toInt() ?: 0, doc.getString("avatar") ?: "avatar_neon_runner")
                 }.sortedByDescending { it.totalPoints }.take(10))
             }
             .addOnFailureListener { onComplete(emptyList()) }
@@ -697,19 +711,21 @@ fun RankingsScreen(onTab: (String) -> Unit) {
     val visibleRankings = when (selected) {
         "local" -> rankings.sortedByDescending { it.localPoints }
         "global" -> rankings.sortedByDescending { it.globalPoints }
+        "weekly" -> rankings.sortedByDescending { it.weeklyPoints }
+        "monthly" -> rankings.sortedByDescending { it.monthlyPoints }
         else -> rankings.sortedByDescending { it.totalPoints }
     }
     val currentUserId = FirebaseAuth.getInstance().currentUser?.uid
     val position = visibleRankings.indexOfFirst { it.uid == currentUserId }.takeIf { it >= 0 }?.plus(1)
-    val scoreFor = { entry: CloudRanking -> when (selected) { "local" -> entry.localPoints; "global" -> entry.globalPoints; else -> entry.totalPoints } }
+    val scoreFor = { entry: CloudRanking -> when (selected) { "local" -> entry.localPoints; "global" -> entry.globalPoints; "weekly" -> entry.weeklyPoints; "monthly" -> entry.monthlyPoints; else -> entry.totalPoints } }
     Column(Modifier.fillMaxSize().padding(horizontal = 22.dp)) {
         Spacer(Modifier.height(32.dp)); Text("PLAYER RANKINGS", color = Neon, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp)
-        Text("Top players\nby game mode.", color = Ink, fontWeight = FontWeight.ExtraBold, fontSize = 36.sp, lineHeight = 40.sp)
-        Spacer(Modifier.height(18.dp)); Text("Local, Global Mix, and combined points from public profiles.", color = Muted)
+        Text("Top players\nby season and mode.", color = Ink, fontWeight = FontWeight.ExtraBold, fontSize = 36.sp, lineHeight = 40.sp)
+        Spacer(Modifier.height(18.dp)); Text("Track Local, Global Mix, Overall, weekly, and monthly points.", color = Muted)
         Row(Modifier.fillMaxWidth().padding(top = 18.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("local" to "LOCAL", "global" to "GLOBAL MIX", "overall" to "OVERALL").forEach { (id, label) ->
+            listOf("local" to "LOCAL", "global" to "GLOBAL", "overall" to "OVERALL", "weekly" to "WEEK", "monthly" to "MONTH").forEach { (id, label) ->
                 val active = selected == id
-                Text(label, color = if (active) Black else Muted, fontWeight = FontWeight.Bold, fontSize = 11.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).background(if (active) Neon else Surface).clickable { selected = id }.padding(vertical = 12.dp))
+                Text(label, color = if (active) Black else Muted, fontWeight = FontWeight.Bold, fontSize = 9.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).background(if (active) Neon else Surface).clickable { selected = id }.padding(vertical = 12.dp))
             }
         }
         Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Purple), modifier = Modifier.fillMaxWidth().padding(top = 24.dp)) {
@@ -1029,6 +1045,7 @@ private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: Li
             // Private rooms are online matches too, so their points count toward
             // the player's online/overall score just like Global Mix.
             StatsStore.record(context, score, score / 100, session.questions.size, "global")
+            SeasonStore.add(context, score)
             FirebaseAuth.getInstance().currentUser?.let { ProfileCloudStore.save(context, it); ProfileCloudStore.recordMatch(it, if (global) "global" else "private", score, score / 100, session.questions.size) }
         }
     }
@@ -1124,6 +1141,7 @@ fun ResultsScreen(score: Int, correct: Int, total: Int, mode: String, onHome: ()
     val context = LocalContext.current
     LaunchedEffect(score, correct, total) {
         StatsStore.record(context, score, correct, total, mode)
+        SeasonStore.add(context, score)
         FirebaseAuth.getInstance().currentUser?.let { ProfileCloudStore.save(context, it); ProfileCloudStore.recordMatch(it, mode, score, correct, total) }
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 22.dp), horizontalAlignment = Alignment.CenterHorizontally) {
