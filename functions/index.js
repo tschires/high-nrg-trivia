@@ -106,6 +106,14 @@ exports.getPublicProfile = onCall(async (request) => {
     bio: data.showBio ? String(data.bio || "") : "",
     points: Number(data.points || 0),
     level: Number(data.level || 1),
+    localGames: Number(data.localGames || 0),
+    globalGames: Number(data.globalGames || 0),
+    localPoints: Number(data.localPoints || 0),
+    globalPoints: Number(data.globalPoints || 0),
+    correct: Number(data.correct || 0),
+    answered: Number(data.answered || 0),
+    streak: Number(data.streak || 0),
+    xp: Number(data.xp || 0),
   };
 });
 

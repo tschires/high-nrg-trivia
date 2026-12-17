@@ -164,7 +164,24 @@ private data class FriendProfile(val uid: String, val name: String, val avatar: 
 }
 private data class FriendRequest(val uid: String, val name: String, val avatar: String)
 private data class RoomInvite(val id: String, val code: String, val fromName: String)
-private data class PublicProfile(val uid: String, val name: String, val avatar: String, val age: String, val location: String, val bio: String, val points: Int, val level: Int)
+private data class PublicProfile(
+    val uid: String,
+    val name: String,
+    val avatar: String,
+    val age: String,
+    val location: String,
+    val bio: String,
+    val points: Int,
+    val level: Int,
+    val localGames: Int = 0,
+    val globalGames: Int = 0,
+    val localPoints: Int = 0,
+    val globalPoints: Int = 0,
+    val correct: Int = 0,
+    val answered: Int = 0,
+    val streak: Int = 0,
+    val xp: Int = 0
+)
 private data class Achievement(val title: String, val detail: String, val unlocked: Boolean)
 
 private fun matchDate(timestamp: Long): String = if (timestamp <= 0L) "Just now" else SimpleDateFormat("MMM d", Locale.getDefault()).format(Date(timestamp))
@@ -728,7 +745,24 @@ private object FriendsStore {
             .call(mapOf("uid" to uid))
             .addOnSuccessListener { result ->
                 val data = result.data as? Map<*, *>
-                onComplete(data?.let { PublicProfile(uid, it["name"]?.toString() ?: "Player", it["avatar"]?.toString() ?: "avatar_neon_runner", it["age"]?.toString() ?: "", it["location"]?.toString() ?: "", it["bio"]?.toString() ?: "", (it["points"] as? Number)?.toInt() ?: 0, (it["level"] as? Number)?.toInt() ?: 1) })
+                onComplete(data?.let { PublicProfile(
+                    uid = uid,
+                    name = it["name"]?.toString() ?: "Player",
+                    avatar = it["avatar"]?.toString() ?: "avatar_neon_runner",
+                    age = it["age"]?.toString() ?: "",
+                    location = it["location"]?.toString() ?: "",
+                    bio = it["bio"]?.toString() ?: "",
+                    points = (it["points"] as? Number)?.toInt() ?: 0,
+                    level = (it["level"] as? Number)?.toInt() ?: 1,
+                    localGames = (it["localGames"] as? Number)?.toInt() ?: 0,
+                    globalGames = (it["globalGames"] as? Number)?.toInt() ?: 0,
+                    localPoints = (it["localPoints"] as? Number)?.toInt() ?: 0,
+                    globalPoints = (it["globalPoints"] as? Number)?.toInt() ?: 0,
+                    correct = (it["correct"] as? Number)?.toInt() ?: 0,
+                    answered = (it["answered"] as? Number)?.toInt() ?: 0,
+                    streak = (it["streak"] as? Number)?.toInt() ?: 0,
+                    xp = (it["xp"] as? Number)?.toInt() ?: 0
+                ) })
             }
             .addOnFailureListener { onComplete(null) }
     }
@@ -1679,6 +1713,23 @@ private fun PublicProfileScreen(uid: String, onBack: () -> Unit) {
                     friendship?.let { Text("FRIENDSHIP LEVEL ${it.friendshipLevel} • ${it.matchesPlayed} SHARED MATCHES", color = Neon, fontWeight = FontWeight.Bold, fontSize = 11.sp, modifier = Modifier.padding(top = 10.dp)) }
                     if (player.age.isNotBlank() || player.location.isNotBlank()) Text(listOf(player.age.takeIf { it.isNotBlank() }?.let { "$it yrs" }, player.location.takeIf { it.isNotBlank() }).filterNotNull().joinToString(" • "), color = Muted, modifier = Modifier.padding(top = 12.dp))
                     if (player.bio.isNotBlank()) Text(player.bio, color = Ink, modifier = Modifier.padding(top = 12.dp))
+                }
+            }
+            Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth().padding(top = 14.dp)) {
+                Column(Modifier.padding(18.dp)) {
+                    Text("GAME STATS", color = Neon, fontWeight = FontWeight.Black, fontSize = 14.sp, letterSpacing = 1.2.sp)
+                    Row(Modifier.fillMaxWidth().padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        listOf("${player.localGames}" to "LOCAL GAMES", "${player.globalGames}" to "ONLINE GAMES", "${player.streak}" to "STREAK").forEach { (value, label) ->
+                            Column(Modifier.weight(1f)) { Text(value, color = Ink, fontWeight = FontWeight.Black, fontSize = 20.sp); Text(label, color = Muted, fontWeight = FontWeight.Bold, fontSize = 9.sp) }
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth().padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        listOf("${player.localPoints}" to "LOCAL PTS", "${player.globalPoints}" to "ONLINE PTS", "${player.xp}" to "XP").forEach { (value, label) ->
+                            Column(Modifier.weight(1f)) { Text(value, color = Neon, fontWeight = FontWeight.Black, fontSize = 18.sp); Text(label, color = Muted, fontWeight = FontWeight.Bold, fontSize = 9.sp) }
+                        }
+                    }
+                    val accuracy = if (player.answered == 0) 0 else player.correct * 100 / player.answered
+                    Text("$accuracy% accuracy • ${player.correct}/${player.answered} correct", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 14.dp))
                 }
             }
             NrgButton(text = "SHARE PROFILE / INVITE TO PLAY", onClick = { shareProfile(context, player.uid, player.name) }, modifier = Modifier.fillMaxWidth().padding(top = 14.dp))
