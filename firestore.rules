@@ -18,8 +18,8 @@ service cloud.firestore {
     }
 
     match /leaderboards/{userId} {
-      allow read: if request.auth != null
-                  && (request.auth.uid == userId || resource.data.publicProfile == true);
+      allow read: if resource.data.publicProfile == true
+                  || (request.auth != null && request.auth.uid == userId);
       allow create, update: if request.auth != null && request.auth.uid == userId;
     }
 

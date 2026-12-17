@@ -1849,18 +1849,22 @@ private fun PublicProfileScreen(uid: String, onBack: () -> Unit) {
     val currentUser = FirebaseAuth.getInstance().currentUser
     val context = LocalContext.current
     var profile by remember(uid) { mutableStateOf<PublicProfile?>(null) }
+    var loading by remember(uid) { mutableStateOf(true) }
     var isFriend by remember(uid) { mutableStateOf(false) }
     var friendship by remember(uid) { mutableStateOf<FriendProfile?>(null) }
     var message by remember(uid) { mutableStateOf("") }
     LaunchedEffect(uid) {
-        FriendsStore.loadPublicProfile(uid) { profile = it }
+        FriendsStore.loadPublicProfile(uid) { profile = it; loading = false }
         currentUser?.let { FriendsStore.isFriend(it, uid) { isFriend = it }; FriendsStore.loadFriendship(it, uid) { friendship = it } }
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 22.dp)) {
         Spacer(Modifier.height(32.dp)); Row(verticalAlignment = Alignment.CenterVertically) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Ink, modifier = Modifier.size(24.dp).clickable { onBack() }); Spacer(Modifier.width(14.dp)); Text("PLAYER PROFILE", color = Neon, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp) }
-        if (profile == null) {
+        if (loading) {
+            Text("Loading profile…", color = Ink, fontWeight = FontWeight.Black, fontSize = 30.sp, modifier = Modifier.padding(top = 30.dp))
+            androidx.compose.material3.CircularProgressIndicator(color = Neon, modifier = Modifier.padding(top = 16.dp))
+        } else if (profile == null) {
             Text("Profile unavailable", color = Ink, fontWeight = FontWeight.Black, fontSize = 30.sp, modifier = Modifier.padding(top = 30.dp))
-            Text("This player may have a private profile.", color = Muted, modifier = Modifier.padding(top = 8.dp))
+            Text("This profile may be private, or there may be a connection problem. Please try again.", color = Muted, modifier = Modifier.padding(top = 8.dp))
         } else {
             val player = profile!!
             Card(shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth().padding(top = 24.dp)) {
