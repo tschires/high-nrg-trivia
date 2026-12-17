@@ -897,7 +897,7 @@ private object FriendsStore {
                     ref.set(mapOf("name" to player.name, "avatar" to player.avatar, "matchesPlayed" to com.google.firebase.firestore.FieldValue.increment(1), "sharedPoints" to com.google.firebase.firestore.FieldValue.increment(points.toLong()), "lastPlayedAt" to com.google.firebase.firestore.FieldValue.serverTimestamp()), SetOptions.merge())
                 }
             }
-            db.collection("friendActivity").document(player.uid).collection("feed").add(mapOf("name" to (user.displayName ?: "A friend"), "text" to "scored $points points with you", "createdAt" to com.google.firebase.firestore.FieldValue.serverTimestamp()))
+        db.collection("friendActivity").document(player.uid).collection("feed").add(mapOf("uid" to user.uid, "name" to (user.displayName ?: "A friend"), "text" to "scored $points points with you", "createdAt" to com.google.firebase.firestore.FieldValue.serverTimestamp()))
         }
     }
     fun loadActivity(user: FirebaseUser, onComplete: (List<FriendActivity>) -> Unit) {

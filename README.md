@@ -31,3 +31,4 @@ Create a signed Android App Bundle, upload it to Google Play Console internal te
 
 - [Privacy Policy](docs/privacy-policy.md)
 - [Terms of Service](docs/terms-of-service.md)
+- [Account deletion](docs/account-deletion.md)

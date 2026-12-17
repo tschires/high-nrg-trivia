@@ -49,4 +49,4 @@ This policy may be updated as the app changes. The updated date above will chang
 
 ## Contact
 
-For privacy questions or deletion requests, contact the High NRG Trivia developer through the project’s official support channel.
+For privacy questions or deletion requests, email **tschires@gmail.com**. The public deletion instructions are available at [High NRG Trivia account deletion](https://github.com/tschires/high-nrg-trivia/blob/main/docs/account-deletion.md).

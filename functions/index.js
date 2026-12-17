@@ -124,6 +124,7 @@ exports.getPublicProfile = onCall(async (request) => {
 exports.deleteAccount = onCall(async (request) => {
   if (!request.auth) throw new HttpsError("unauthenticated", "Sign in to delete your account.");
   const uid = request.auth.uid;
+  await cleanupAccountReferences(uid);
   const refs = [
     db.collection("profiles").doc(uid),
     db.collection("publicProfiles").doc(uid),
@@ -137,6 +138,52 @@ exports.deleteAccount = onCall(async (request) => {
   await getAuth().deleteUser(uid);
   return { ok: true };
 });
+
+async function deleteMatchingSubcollection(rootRef, collectionName, uid) {
+  const snapshot = await rootRef.collection(collectionName).get();
+  const matches = snapshot.docs.filter((doc) => {
+    const data = doc.data() || {};
+    return doc.id === uid || data.uid === uid || data.fromUid === uid || data.toUid === uid;
+  });
+  await Promise.all(matches.map((doc) => doc.ref.delete()));
+}
+
+async function cleanupAccountReferences(uid) {
+  for (const collectionName of ["friends", "friendRequests", "roomInvites", "friendActivity"]) {
+    const roots = await db.collection(collectionName).listDocuments();
+    await Promise.all(roots.map(async (rootRef) => {
+      if (rootRef.id === uid) return;
+      const children = collectionName === "friends" ? ["list"] : ["incoming", "inbox", "feed"];
+      for (const child of children) await deleteMatchingSubcollection(rootRef, child, uid);
+    }));
+  }
+
+  const reports = await db.collection("questionReports").where("uid", "==", uid).get();
+  await Promise.all(reports.docs.map((doc) => doc.ref.delete()));
+
+  const rooms = await db.collection("rooms").listDocuments();
+  await Promise.all(rooms.map(async (roomRef) => {
+    const room = await roomRef.get();
+    if (!room.exists) return;
+    const playerRef = roomRef.collection("players").doc(uid);
+    const player = await playerRef.get();
+    const [reactions, chat, answers] = await Promise.all([
+      roomRef.collection("reactions").where("uid", "==", uid).get(),
+      roomRef.collection("chat").where("uid", "==", uid).get(),
+      roomRef.collection("answers").where("uid", "==", uid).get(),
+    ]);
+    const deletes = [...reactions.docs, ...chat.docs, ...answers.docs, ...(player.exists ? [player] : [])];
+    await Promise.all(deletes.map((doc) => doc.ref.delete()));
+    if (room.get("hostUid") === uid) {
+      const remaining = await roomRef.collection("players").get();
+      await roomRef.update({
+        hostUid: remaining.docs[0]?.id || "",
+        playerCount: remaining.size,
+        status: remaining.size ? room.get("status") : "paused",
+      });
+    }
+  }));
+}
 
 function normalize(value) {
   return String(value || "")
