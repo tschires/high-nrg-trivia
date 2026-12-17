@@ -40,6 +40,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -1248,7 +1249,7 @@ fun HighNRGTriviaApp() {
             showExitDialog = true
         }
     }
-    Surface(modifier = Modifier.fillMaxSize(), color = Canvas) {
+    Surface(modifier = Modifier.fillMaxSize().safeDrawingPadding(), color = Canvas) {
         if (!appReady) {
             LaunchScreen()
         } else when (screen) {

@@ -9,7 +9,7 @@ plugins {
 
 android {
     namespace = "com.worldtrivia.app"
-    compileSdk = 35
+    compileSdk = 36
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_22
@@ -19,7 +19,7 @@ android {
     defaultConfig {
         applicationId = "com.worldtrivia.app"
         minSdk = 26
-        targetSdk = 35
+        targetSdk = 36
         versionCode = 1
         versionName = "1.0"
     }
