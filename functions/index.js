@@ -11,6 +11,7 @@ const MAX_GLOBAL_PLAYERS = 25;
 const GLOBAL_MATCH_QUESTIONS = 100;
 const LEGACY_GLOBAL_MATCH_QUESTIONS = 5;
 const PLAYER_TIMEOUT_MS = 90_000;
+const ADMIN_EMAIL = "tschires@gmail.com";
 
 exports.notifyFriendRequest = onDocumentCreated("friendRequests/{userId}/incoming/{fromUid}", async (event) => {
   const request = event.data?.data() || {};
@@ -97,6 +98,7 @@ exports.getPublicProfile = onCall(async (request) => {
     throw new HttpsError("not-found", "This profile is unavailable.");
   }
   const data = profile.data() || {};
+  const account = await getAuth().getUser(uid);
   return {
     uid,
     name: String(data.name || "Player"),
@@ -114,6 +116,7 @@ exports.getPublicProfile = onCall(async (request) => {
     answered: Number(data.answered || 0),
     streak: Number(data.streak || 0),
     xp: Number(data.xp || 0),
+    isAdmin: String(account.email || "").toLowerCase() === ADMIN_EMAIL,
   };
 });
 

@@ -188,7 +188,8 @@ private data class PublicProfile(
     val correct: Int = 0,
     val answered: Int = 0,
     val streak: Int = 0,
-    val xp: Int = 0
+    val xp: Int = 0,
+    val isAdmin: Boolean = false
 )
 private data class Achievement(val title: String, val detail: String, val unlocked: Boolean, val badge: String)
 
@@ -869,7 +870,8 @@ private object FriendsStore {
                     correct = (it["correct"] as? Number)?.toInt() ?: 0,
                     answered = (it["answered"] as? Number)?.toInt() ?: 0,
                     streak = (it["streak"] as? Number)?.toInt() ?: 0,
-                    xp = (it["xp"] as? Number)?.toInt() ?: 0
+                    xp = (it["xp"] as? Number)?.toInt() ?: 0,
+                    isAdmin = it["isAdmin"] == true
                 ) })
             }
             .addOnFailureListener { onComplete(null) }
@@ -1197,6 +1199,7 @@ fun HighNRGTriviaApp() {
     var selectedPack by remember { mutableStateOf("general") }
     var profileUid by remember { mutableStateOf("") }
     var invitedCode by remember { mutableStateOf("") }
+    var viewingAdminProfile by remember { mutableStateOf(false) }
     var resultScore by remember { mutableIntStateOf(0) }
     var resultCorrect by remember { mutableIntStateOf(0) }
     var resultTotal by remember { mutableIntStateOf(0) }
@@ -1207,10 +1210,15 @@ fun HighNRGTriviaApp() {
         delay(4000)
         appReady = true
     }
-    DisposableEffect(appReady, screen, tab, profileUid) {
+    LaunchedEffect(screen, profileUid) {
+        if (screen == "publicProfile" && profileUid.isNotBlank()) {
+            FriendsStore.loadPublicProfile(profileUid) { viewingAdminProfile = it?.isAdmin == true }
+        } else viewingAdminProfile = false
+    }
+    DisposableEffect(appReady, screen, tab, profileUid, viewingAdminProfile) {
         val menuMusicAllowed = appReady && screen != "game" && screen != "rooms" && screen != "global"
         val gameMusicAllowed = appReady && (screen == "game" || screen == "rooms" || screen == "global")
-        val profileMusicAllowed = menuMusicAllowed && screen == "publicProfile" && profileUid.isNotBlank() && profileUid != signedInUser?.uid
+        val profileMusicAllowed = menuMusicAllowed && screen == "publicProfile" && viewingAdminProfile && profileUid != signedInUser?.uid
         if (profileMusicAllowed) EasterEggStore.unlockBananaPancakes(context)
         MenuMusic.update(context, menuMusicAllowed, if (profileMusicAllowed) R.raw.profile_chilll else R.raw.menu_music)
         GameMusic.update(context, gameMusicAllowed)
