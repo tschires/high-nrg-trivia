@@ -988,9 +988,9 @@ private object RoomStore {
             onComplete(snapshot?.documents?.map { RoomReaction(it.getString("name") ?: "Player", it.getString("emoji") ?: "⚡") }.orEmpty())
         }
 
-    fun sendChat(code: String, user: FirebaseUser, playerName: String, text: String, announcement: Boolean = false, onComplete: (String?) -> Unit = {}) {
+    fun sendChat(code: String, user: FirebaseUser, playerName: String, text: String, announcement: Boolean = false, reaction: Boolean = false, onComplete: (String?) -> Unit = {}) {
         db.collection("rooms").document(code).collection("chat").add(mapOf(
-            "uid" to user.uid, "name" to playerName, "text" to text.trim(), "announcement" to announcement,
+            "uid" to user.uid, "name" to playerName, "text" to text.trim(), "announcement" to announcement, "reaction" to reaction,
             "createdAt" to com.google.firebase.firestore.FieldValue.serverTimestamp(), "createdAtClient" to System.currentTimeMillis()
         )).addOnSuccessListener { onComplete(null) }.addOnFailureListener { onComplete(friendlyError(it, "Could not send that message.")) }
     }
@@ -2182,7 +2182,6 @@ private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: Li
     var progressionError by remember(code, session.startedAt, session.hostUid) { mutableStateOf("") }
     var reportOpen by remember { mutableStateOf(false) }
     var reportMessage by remember { mutableStateOf("") }
-    var reactions by remember(code) { mutableStateOf<List<RoomReaction>>(emptyList()) }
     var chatMessages by remember(code) { mutableStateOf<List<RoomChatMessage>>(emptyList()) }
     var chatInput by remember(code) { mutableStateOf("") }
     var announcementInput by remember(code) { mutableStateOf("") }
@@ -2191,10 +2190,6 @@ private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: Li
     val isHost = session.hostUid == user.uid
     val roomRank = players.filter { it.firstQuestionIndex <= session.questionIndex }.sortedByDescending { it.points }.indexOfFirst { it.uid == user.uid }.takeIf { it >= 0 }?.plus(1)
     val revealAlpha by animateFloatAsState(if (submitted) 1f else 0f, animationSpec = tween(450), label = "answer reveal")
-    DisposableEffect(code) {
-        val registration = RoomStore.listenReactions(code) { reactions = it }
-        onDispose { registration.remove() }
-    }
     DisposableEffect(code) {
         val registration = RoomStore.listenChat(code) { chatMessages = it }
         onDispose { registration.remove() }
@@ -2355,10 +2350,7 @@ private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: Li
         if (playerNotice.isNotBlank()) Text(playerNotice, color = Neon, fontWeight = FontWeight.Bold, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
         if (global && firstQuestionIndex > 0) Text("You joined on question ${firstQuestionIndex + 1}.", color = Neon, fontWeight = FontWeight.Bold, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 7.dp)) { items(players) { player -> Row(Modifier.clip(RoundedCornerShape(14.dp)).background(Surface).clickable { onProfile(player.uid) }.padding(horizontal = 9.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) { PlayerAvatar(player.avatar, Modifier.size(26.dp).clip(CircleShape)); Spacer(Modifier.width(6.dp)); Text(player.name.take(12), color = Ink, fontWeight = FontWeight.Bold, fontSize = 11.sp) } } }
-        Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) { Text("QUICK REACTIONS", color = Muted, fontWeight = FontWeight.Bold, fontSize = 10.sp); listOf("⚡", "🔥", "👏", "😅").forEach { emoji -> TextButton(onClick = { RoomStore.sendReaction(code, user, ProfileStore.name(context), emoji) }) { Text(emoji, fontSize = 18.sp) } } }
-        if (reactions.isNotEmpty()) Text("REACTION HISTORY  " + reactions.joinToString("  ") { "${it.emoji} ${it.name.take(8)}" }, color = Muted, fontSize = 10.sp, modifier = Modifier.padding(top = 4.dp))
-        if (!global) {
-            Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) {
+        Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) {
                 Column(Modifier.padding(12.dp)) {
                     Text("ROOM CHAT", color = Neon, fontWeight = FontWeight.Black, fontSize = 11.sp, letterSpacing = 1.2.sp)
                     if (chatMessages.isEmpty()) Text("Say hi to the room.", color = Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp))
@@ -2367,16 +2359,21 @@ private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: Li
                             Text(if (message.announcement) "📣 ${message.name}: ${message.text}" else "${message.name}: ${message.text}", color = if (message.announcement) Neon else Ink, fontWeight = if (message.announcement) FontWeight.Bold else FontWeight.Normal, fontSize = 11.sp)
                         }
                     }
+                    Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("QUICK CHAT", color = Muted, fontWeight = FontWeight.Bold, fontSize = 10.sp, modifier = Modifier.weight(1f))
+                        listOf("⚡", "🔥", "👏", "😅").forEach { emoji ->
+                            TextButton(onClick = { RoomStore.sendChat(code, user, ProfileStore.name(context), emoji, reaction = true) }) { Text(emoji, fontSize = 18.sp) }
+                        }
+                    }
                     Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         OutlinedTextField(value = chatInput, onValueChange = { chatInput = it.take(240) }, label = { Text("Message") }, singleLine = true, modifier = Modifier.weight(1f), colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Neon, unfocusedBorderColor = Muted, focusedLabelColor = Neon, cursorColor = Neon, focusedTextColor = Ink, unfocusedTextColor = Ink))
                         TextButton(enabled = chatInput.isNotBlank(), onClick = { RoomStore.sendChat(code, user, ProfileStore.name(context), chatInput) { if (it == null) chatInput = "" } }) { Text("SEND", color = Neon, fontWeight = FontWeight.Bold, fontSize = 10.sp) }
                     }
-                    if (isHost) Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (isHost && !global) Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         OutlinedTextField(value = announcementInput, onValueChange = { announcementInput = it.take(240) }, label = { Text("Host announcement") }, singleLine = true, modifier = Modifier.weight(1f), colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Coral, unfocusedBorderColor = Muted, focusedLabelColor = Coral, cursorColor = Coral, focusedTextColor = Ink, unfocusedTextColor = Ink))
                         TextButton(enabled = announcementInput.isNotBlank(), onClick = { RoomStore.sendChat(code, user, "HOST", announcementInput, announcement = true) { if (it == null) announcementInput = "" } }) { Text("POST", color = Coral, fontWeight = FontWeight.Bold, fontSize = 10.sp) }
                     }
                 }
-            }
         }
         Spacer(Modifier.height(30.dp)); Text(question.category, color = Coral, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp); Spacer(Modifier.height(10.dp)); Text(question.text, color = Ink, fontWeight = FontWeight.ExtraBold, fontSize = 27.sp, lineHeight = 33.sp)
         Spacer(Modifier.height(22.dp)); OutlinedTextField(value = typedAnswer, onValueChange = { typedAnswer = it }, enabled = !submitted && timeLeft > 0, modifier = Modifier.fillMaxWidth(), label = { Text("Type your answer") }, singleLine = true, colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Neon, unfocusedBorderColor = Muted, focusedLabelColor = Neon, cursorColor = Neon, focusedTextColor = Ink, unfocusedTextColor = Ink))
