@@ -1077,12 +1077,12 @@ fun HighNRGTriviaApp() {
             "auth" -> AuthScreen(onBack = { screen = "home" })
             "friends" -> FriendsScreen(onBack = { screen = "home" }, onProfile = { profileUid = it; screen = "publicProfile" }, onRoomInvite = { invitedCode = it; screen = "rooms" })
             "publicProfile" -> PublicProfileScreen(uid = profileUid, onBack = { screen = "home" })
+            "admin" -> AdminToolsScreen(onBack = { screen = "home" })
             "rooms" -> RoomScreen(onBack = { screen = "home" }, onAccount = { screen = "auth" }, onGlobalMix = { screen = "global" }, onProfile = { profileUid = it; screen = "publicProfile" }, initialCode = invitedCode)
             "global" -> GlobalMixScreen(onBack = { screen = "home" }, onProfile = { profileUid = it; screen = "publicProfile" })
             else -> when (tab) {
                 "rankings" -> RankingsScreen(onTab = { tab = it }, onProfile = { profileUid = it; screen = "publicProfile" })
             "profile" -> ProfileScreen(onTab = { tab = it }, onSettings = { screen = "settings" }, onAvatar = { screen = "avatar" }, onAccount = { screen = "auth" }, onFriends = { screen = "friends" }, onAdmin = { screen = "admin" })
-            "admin" -> AdminToolsScreen(onBack = { screen = "home" })
                 else -> HomeScreen(onPlay = { selectedPack = it; dailyChallenge = false; screen = "game" }, onDaily = { selectedPack = "general"; dailyChallenge = true; screen = "game" }, onTab = { tab = it }, onSettings = { screen = "settings" }, onPackStore = { screen = "packs" }, onRooms = { screen = "rooms" }, onGlobalMix = { screen = "global" })
             }
         }
@@ -2230,7 +2230,7 @@ private fun AdminToolsScreen(onBack: () -> Unit) {
         } else {
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(top = 12.dp)) {
                 Text("PACK CATALOG", color = Muted, fontWeight = FontWeight.Bold, fontSize = 12.sp, letterSpacing = 1.2.sp, modifier = Modifier.padding(top = 8.dp, bottom = 8.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { items(standardPacks) { id -> Text("${packIcon(id)} ${packLabel(id)}", color = if (pack == id) Black else packColor(id), fontWeight = FontWeight.Bold, fontSize = 10.sp, modifier = Modifier.clip(RoundedCornerShape(12.dp)).background(if (pack == id) Neon else Surface).clickable { loadPackConfig(id) }.padding(horizontal = 10.dp, vertical = 10.dp)) } }
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { items(standardPacks) { id -> Card(shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = if (pack == id) Neon else Surface), modifier = Modifier.width(112.dp).clickable { loadPackConfig(id) }) { Column(Modifier.padding(horizontal = 10.dp, vertical = 10.dp)) { Text(packIcon(id), fontSize = 18.sp); Text(packLabel(id), color = if (pack == id) Black else packColor(id), fontWeight = FontWeight.Bold, fontSize = 10.sp); Text(if (pack == id) "EDITING" else "EDIT", color = if (pack == id) Black else Muted, fontWeight = FontWeight.Black, fontSize = 9.sp, modifier = Modifier.padding(top = 3.dp)) } } } }
                 OutlinedTextField(value = packName, onValueChange = { packName = it }, label = { Text("Display name") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 16.dp), colors = fieldColors)
                 OutlinedTextField(value = packDescription, onValueChange = { packDescription = it }, label = { Text("Description") }, minLines = 2, modifier = Modifier.fillMaxWidth().padding(top = 10.dp), colors = fieldColors)
                 Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text("Available to players", color = Ink, fontWeight = FontWeight.Bold); Text("Disabled packs remain in the catalog but cannot be selected.", color = Muted, fontSize = 12.sp) }; Switch(checked = packEnabled, onCheckedChange = { packEnabled = it }, colors = SwitchDefaults.colors(checkedThumbColor = Black, checkedTrackColor = Neon, uncheckedThumbColor = Muted, uncheckedTrackColor = DarkPurple)) }
