@@ -419,6 +419,25 @@ private fun normalizeTriviaAnswer(answer: String): String =
     answer.trim().lowercase().replace(AnswerWhitespace, " ").replace(LeadingAnswerArticle, "")
 
 private object QuestionBank {
+    fun sourceKey(pack: String, text: String): String = "$pack:${text.trim().lowercase()}"
+    fun sourceDocumentId(pack: String, text: String): String = "asset_${pack}_${text.trim().lowercase().hashCode().toUInt().toString(16)}"
+
+    fun builtInForAdmin(context: Context, pack: String): List<Map<String, String>> {
+        val source = JSONArray(context.assets.open("packs/$pack.json").bufferedReader().use { it.readText() })
+        return buildList {
+            for (index in 0 until source.length()) {
+                val item = source.getJSONObject(index)
+                val text = item.optString("question").trim()
+                val answer = item.optString("answer").trim()
+                if (text.isNotBlank() && answer.isNotBlank()) add(mapOf(
+                    "sourceKey" to sourceKey(pack, text), "pack" to pack, "category" to item.optString("category", "General"),
+                    "question" to text, "answer" to answer, "aliases" to (0 until (item.optJSONArray("acceptedAnswers")?.length() ?: 0)).mapNotNull { item.optJSONArray("acceptedAnswers")?.optString(it)?.trim()?.takeIf(String::isNotBlank) }.joinToString(", "),
+                    "source" to item.optString("source", "High NRG Trivia pack")
+                ))
+            }
+        }
+    }
+
     fun load(context: Context, pack: String, limit: Int = 5): List<Question> {
         val json = context.assets.open("packs/$pack.json").bufferedReader().use { it.readText() }
         val source = JSONArray(json)
@@ -477,7 +496,9 @@ private object QuestionBank {
                     val aliases = doc.getString("aliases").orEmpty().split(",").map { it.trim() }.filter { it.isNotBlank() }
                     Question(doc.getString("category") ?: "General", text, choices, choices.indexOf(answer), doc.getString("source") ?: "High NRG Trivia", aliases)
                 }
-                onComplete((local + published).distinctBy { it.text.lowercase() }.shuffled().take(limit))
+                val overrideKeys = snapshot.documents.mapNotNull { it.getString("sourceKey") }.toSet()
+                val base = local.filter { sourceKey(pack, it.text) !in overrideKeys }
+                onComplete((base + published).distinctBy { it.text.lowercase() }.shuffled().take(limit))
             }
             .addOnFailureListener { onComplete(local.shuffled().take(limit)) }
     }
@@ -2393,9 +2414,11 @@ private fun AdminToolsScreen(onBack: () -> Unit) {
     var message by remember { mutableStateOf("") }
     var drafts by remember { mutableStateOf<List<Map<String, String>>>(emptyList()) }
     var publishedQuestions by remember { mutableStateOf<List<Map<String, String>>>(emptyList()) }
+    var builtInQuestions by remember { mutableStateOf<List<Map<String, String>>>(emptyList()) }
     var selectedDraftId by remember { mutableStateOf("") }
     var selectedPublishedId by remember { mutableStateOf("") }
     var selectedPublishedSourceDraftId by remember { mutableStateOf("") }
+    var selectedAssetKey by remember { mutableStateOf("") }
     var pack by remember { mutableStateOf("general") }
     var category by remember { mutableStateOf("General") }
     var question by remember { mutableStateOf("") }
@@ -2428,6 +2451,7 @@ private fun AdminToolsScreen(onBack: () -> Unit) {
                 mapOf(
                     "id" to doc.id,
                     "sourceDraftId" to (doc.getString("sourceDraftId") ?: ""),
+                    "sourceKey" to (doc.getString("sourceKey") ?: ""),
                     "pack" to (doc.getString("pack") ?: "general"),
                     "category" to (doc.getString("category") ?: "General"),
                     "question" to (doc.getString("question") ?: ""),
@@ -2452,7 +2476,12 @@ private fun AdminToolsScreen(onBack: () -> Unit) {
         }
     }
 
-    LaunchedEffect(tab) { if (tab == "questions") loadDrafts() else loadPackConfig(pack) }
+    LaunchedEffect(tab, pack) {
+        if (tab == "questions") {
+            loadDrafts()
+            builtInQuestions = runCatching { QuestionBank.builtInForAdmin(context, pack) }.getOrDefault(emptyList())
+        } else loadPackConfig(pack)
+    }
 
     if (!isAdminAccount(user)) {
         Column(Modifier.fillMaxSize().padding(22.dp)) {
@@ -2479,7 +2508,7 @@ private fun AdminToolsScreen(onBack: () -> Unit) {
                     OutlinedTextField(value = aliases, onValueChange = { aliases = it }, label = { Text("Accepted answers") }, placeholder = { Text("telegraph, the telegraph") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 10.dp), colors = fieldColors)
                     OutlinedTextField(value = source, onValueChange = { source = it }, label = { Text("Source / note") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 10.dp), colors = fieldColors)
                     Spacer(Modifier.height(12.dp)); Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        NrgButton(text = if (selectedPublishedId.isNotBlank()) "UPDATE PUBLISHED" else if (selectedDraftId.isBlank()) "SAVE DRAFT" else "UPDATE DRAFT", enabled = question.isNotBlank() && answer.isNotBlank(), onClick = {
+                        NrgButton(text = if (selectedPublishedId.isNotBlank()) "UPDATE PUBLISHED" else if (selectedAssetKey.isNotBlank()) "PUBLISH EDIT" else if (selectedDraftId.isBlank()) "SAVE DRAFT" else "UPDATE DRAFT", enabled = question.isNotBlank() && answer.isNotBlank(), onClick = {
                             user.let { current ->
                                 val data = mapOf("pack" to pack, "category" to category.trim(), "question" to question.trim(), "answer" to answer.trim(), "aliases" to aliases.trim(), "source" to source.trim(), "updatedBy" to current!!.uid, "updatedAt" to com.google.firebase.firestore.FieldValue.serverTimestamp())
                                 if (selectedPublishedId.isNotBlank()) {
@@ -2488,6 +2517,11 @@ private fun AdminToolsScreen(onBack: () -> Unit) {
                                         val finish = { message = "Published question updated."; selectedPublishedId = ""; selectedPublishedSourceDraftId = ""; question = ""; answer = ""; aliases = ""; category = "General"; source = "High NRG Trivia"; loadDrafts() }
                                         if (sourceDraft.isBlank()) finish() else db.collection("questionDrafts").document(sourceDraft).set(data + mapOf("status" to "published"), SetOptions.merge()).addOnCompleteListener { finish() }
                                     }.addOnFailureListener { message = friendlyError(it, "Could not update the published question.") }
+                                } else if (selectedAssetKey.isNotBlank()) {
+                                    val overrideData = data + mapOf("sourceKey" to selectedAssetKey, "status" to "published", "publishedAt" to com.google.firebase.firestore.FieldValue.serverTimestamp(), "publishedBy" to current.uid)
+                                    db.collection("publishedQuestions").document(QuestionBank.sourceDocumentId(pack, selectedAssetKey.substringAfter(":"))).set(overrideData).addOnSuccessListener {
+                                        message = "Built-in question updated and live in the pack."; selectedAssetKey = ""; question = ""; answer = ""; aliases = ""; category = "General"; source = "High NRG Trivia"; loadDrafts()
+                                    }.addOnFailureListener { message = friendlyError(it, "Could not publish the question edit.") }
                                 } else {
                                     val draftData = data + mapOf("createdBy" to current.uid, "status" to "draft")
                                     val task = if (selectedDraftId.isBlank()) db.collection("questionDrafts").add(draftData) else db.collection("questionDrafts").document(selectedDraftId).set(draftData, SetOptions.merge())
@@ -2495,7 +2529,7 @@ private fun AdminToolsScreen(onBack: () -> Unit) {
                                 }
                             }
                         }, modifier = Modifier.weight(1f))
-                        if (selectedDraftId.isNotBlank() || selectedPublishedId.isNotBlank()) OutlinedButton(onClick = { selectedDraftId = ""; selectedPublishedId = ""; selectedPublishedSourceDraftId = ""; question = ""; answer = ""; aliases = ""; message = "New draft ready." }, modifier = Modifier.weight(.7f), colors = ButtonDefaults.outlinedButtonColors(contentColor = Neon)) { Text("CANCEL") }
+                        if (selectedDraftId.isNotBlank() || selectedPublishedId.isNotBlank() || selectedAssetKey.isNotBlank()) OutlinedButton(onClick = { selectedDraftId = ""; selectedPublishedId = ""; selectedPublishedSourceDraftId = ""; selectedAssetKey = ""; question = ""; answer = ""; aliases = ""; message = "New draft ready." }, modifier = Modifier.weight(.7f), colors = ButtonDefaults.outlinedButtonColors(contentColor = Neon)) { Text("CANCEL") }
                     }
                     if (message.isNotBlank()) Text(message, color = Neon, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp))
                     Text("QUESTION DRAFTS", color = Muted, fontWeight = FontWeight.Bold, fontSize = 12.sp, letterSpacing = 1.2.sp, modifier = Modifier.padding(top = 22.dp, bottom = 6.dp))
@@ -2516,6 +2550,27 @@ private fun AdminToolsScreen(onBack: () -> Unit) {
                                     }.addOnFailureListener { message = friendlyError(it, "Could not publish the question.") }
                                 }) { Text("PUBLISH", color = Neon, fontWeight = FontWeight.Bold) }
                             }
+                        }
+                    }
+                }
+                item {
+                    Text("BUILT-IN ${packLabel(pack).uppercase()} QUESTIONS", color = Neon, fontWeight = FontWeight.Bold, fontSize = 12.sp, letterSpacing = 1.2.sp, modifier = Modifier.padding(top = 22.dp, bottom = 6.dp))
+                    Text("These are the questions currently bundled in this pack. Edit one to publish a live override.", color = Muted, fontSize = 11.sp)
+                }
+                items(builtInQuestions) { builtIn ->
+                    val override = publishedQuestions.firstOrNull { it["sourceKey"] == builtIn["sourceKey"] }
+                    Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
+                        Column(Modifier.padding(14.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) { Text("BUILT-IN", color = Muted, fontWeight = FontWeight.Black, fontSize = 10.sp, modifier = Modifier.weight(1f)); if (override != null) Text("LIVE OVERRIDE", color = Neon, fontWeight = FontWeight.Black, fontSize = 10.sp) }
+                            Text(builtIn["question"].orEmpty(), color = Ink, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 8.dp)); Text("Answer: ${builtIn["answer"].orEmpty()}", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+                            TextButton(onClick = {
+                                val record = override ?: builtIn
+                                selectedDraftId = ""
+                                selectedPublishedId = override?.get("id").orEmpty()
+                                selectedPublishedSourceDraftId = override?.get("sourceDraftId").orEmpty()
+                                selectedAssetKey = if (override == null) builtIn["sourceKey"].orEmpty() else ""
+                                pack = record["pack"] ?: pack; category = record["category"] ?: "General"; question = record["question"] ?: ""; answer = record["answer"] ?: ""; aliases = record["aliases"] ?: ""; source = record["source"] ?: "High NRG Trivia"
+                            }) { Text(if (override == null) "EDIT QUESTION" else "EDIT LIVE VERSION", color = Neon, fontWeight = FontWeight.Bold) }
                         }
                     }
                 }
