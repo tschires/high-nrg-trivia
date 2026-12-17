@@ -87,6 +87,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -212,7 +214,7 @@ private data class RoomPlayer(val uid: String, val name: String, val avatar: Str
 private data class GlobalRoomEntry(val code: String, val firstQuestionIndex: Int)
 private data class PublicRoom(val code: String, val playerCount: Int)
 private data class MultiplayerQuestion(val category: String, val text: String, val answer: String, val source: String)
-private data class RoomSession(val hostUid: String, val status: String, val questionIndex: Int, val startedAt: Long, val questions: List<MultiplayerQuestion>, val packId: String = "general")
+private data class RoomSession(val hostUid: String, val status: String, val questionIndex: Int, val startedAt: Long, val questions: List<MultiplayerQuestion>, val packId: String = "general", val questionsPerRound: Int = 5, val rounds: Int = 1)
 
 private fun packLabel(id: String): String = when (id) {
     "movies" -> "Movies"
@@ -785,12 +787,12 @@ private object RoomStore {
     fun create(user: FirebaseUser, name: String, avatar: String, visibility: String, onComplete: (String?, String?) -> Unit) {
         val code = buildString { repeat(6) { append(('A'..'Z').random()) } }
         val roomRef = db.collection("rooms").document(code)
-        roomRef.set(mapOf("hostUid" to user.uid, "status" to "waiting", "visibility" to visibility, "createdAt" to com.google.firebase.firestore.FieldValue.serverTimestamp()))
-            .addOnSuccessListener {
-                roomRef.collection("players").document(user.uid).set(mapOf("name" to name, "avatar" to if (avatar.startsWith("uri:")) "avatar_neon_runner" else avatar, "lastSeenAt" to System.currentTimeMillis()), SetOptions.merge())
-                    .addOnSuccessListener { onComplete(code, null) }
-                    .addOnFailureListener { onComplete(null, friendlyError(it, "Could not add you to the room. Please try again.")) }
-            }
+        val playerRef = roomRef.collection("players").document(user.uid)
+        val batch = db.batch()
+        batch.set(roomRef, mapOf("hostUid" to user.uid, "status" to "waiting", "visibility" to visibility, "packId" to "general", "createdAt" to com.google.firebase.firestore.FieldValue.serverTimestamp()))
+        batch.set(playerRef, mapOf("name" to name, "avatar" to if (avatar.startsWith("uri:")) "avatar_neon_runner" else avatar, "lastSeenAt" to System.currentTimeMillis()), SetOptions.merge())
+        batch.commit()
+            .addOnSuccessListener { onComplete(code, null) }
             .addOnFailureListener { onComplete(null, friendlyError(it, "Could not create the room. Please try again.")) }
     }
 
@@ -827,6 +829,12 @@ private object RoomStore {
         db.collection("rooms").document(code).update("packId", packId)
             .addOnSuccessListener { onComplete(null) }
             .addOnFailureListener { onComplete(friendlyError(it, "Could not update the room pack. Please try again.")) }
+    }
+
+    fun setGameSettings(code: String, user: FirebaseUser, questionsPerRound: Int, rounds: Int, onComplete: (String?) -> Unit) {
+        db.collection("rooms").document(code).update(mapOf("questionsPerRound" to questionsPerRound, "rounds" to rounds))
+            .addOnSuccessListener { onComplete(null) }
+            .addOnFailureListener { onComplete(friendlyError(it, "Could not update the game settings. Please try again.")) }
     }
 
     fun claimGlobalHost(code: String, user: FirebaseUser, expectedHost: String): com.google.android.gms.tasks.Task<Void?> {
@@ -874,7 +882,7 @@ private object RoomStore {
                 val questions = (snapshot.get("questions") as? List<*>)?.mapNotNull { raw ->
                     (raw as? Map<*, *>)?.let { map -> MultiplayerQuestion(map["category"]?.toString() ?: "General", map["text"]?.toString() ?: "", map["answer"]?.toString() ?: "", map["source"]?.toString() ?: "High NRG Trivia") }
                 } ?: emptyList()
-                onSession(RoomSession(snapshot.getString("hostUid") ?: "", snapshot.getString("status") ?: "waiting", snapshot.getLong("questionIndex")?.toInt() ?: 0, snapshot.getLong("startedAt") ?: 0L, questions, snapshot.getString("packId") ?: "general"))
+                onSession(RoomSession(snapshot.getString("hostUid") ?: "", snapshot.getString("status") ?: "waiting", snapshot.getLong("questionIndex")?.toInt() ?: 0, snapshot.getLong("startedAt") ?: 0L, questions, snapshot.getString("packId") ?: "general", snapshot.getLong("questionsPerRound")?.toInt() ?: 5, snapshot.getLong("rounds")?.toInt() ?: 1))
             }
         }
 
@@ -883,11 +891,11 @@ private object RoomStore {
             onAnswers(snapshot?.documents?.mapNotNull { it.getString("uid") }?.toSet().orEmpty())
         }
 
-    fun start(code: String, user: FirebaseUser, questions: List<Question>, packId: String = "general", onComplete: (String?) -> Unit) {
+    fun start(code: String, user: FirebaseUser, questions: List<Question>, packId: String = "general", questionsPerRound: Int = 5, rounds: Int = 1, onComplete: (String?) -> Unit) {
         val packed = questions.map { mapOf("category" to it.category, "text" to it.text, "source" to it.source) }
         val roomRef = db.collection("rooms").document(code)
         val batch = db.batch()
-        batch.update(roomRef, mapOf("status" to "playing", "questionIndex" to 0, "startedAt" to System.currentTimeMillis(), "questions" to packed, "packId" to packId))
+        batch.update(roomRef, mapOf("status" to "playing", "questionIndex" to 0, "startedAt" to System.currentTimeMillis(), "questions" to packed, "packId" to packId, "questionsPerRound" to questionsPerRound, "rounds" to rounds))
         questions.forEachIndexed { index, question ->
             batch.set(roomRef.collection("answerKeys").document(index.toString()), mapOf(
                 "answer" to question.answers[question.correct],
@@ -897,8 +905,8 @@ private object RoomStore {
         batch.commit().addOnSuccessListener { onComplete(null) }.addOnFailureListener { onComplete(friendlyError(it, "Could not start the match. Please try again.")) }
     }
 
-    fun rematch(code: String, user: FirebaseUser, questions: List<Question>, packId: String = "general", onComplete: (String?) -> Unit) {
-        start(code, user, questions, packId, onComplete)
+    fun rematch(code: String, user: FirebaseUser, questions: List<Question>, packId: String = "general", questionsPerRound: Int = 5, rounds: Int = 1, onComplete: (String?) -> Unit) {
+        start(code, user, questions, packId, questionsPerRound, rounds, onComplete)
     }
 
     fun advance(code: String, session: RoomSession): com.google.android.gms.tasks.Task<Void?> {
@@ -1798,9 +1806,18 @@ fun RoomScreen(onBack: () -> Unit, onAccount: () -> Unit, onGlobalMix: () -> Uni
     var errorMessage by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var selectedPack by remember { mutableStateOf("general") }
+    var questionsPerRoundText by remember { mutableStateOf("5") }
+    var roundsText by remember { mutableStateOf("1") }
     var syncAttempt by remember { mutableIntStateOf(0) }
+    val privatePacks = listOf("general", "movies", "music", "sports", "science", "history", "gaming")
     LaunchedEffect(user?.uid) { user?.let { FriendsStore.loadFriends(it) { friends = it } } }
     LaunchedEffect(initialCode) { if (initialCode.isNotBlank() && roomCode == null) codeInput = initialCode }
+    LaunchedEffect(session?.packId, session?.questionsPerRound, session?.rounds) {
+        session?.packId?.let { selectedPack = it }
+        session?.let { questionsPerRoundText = it.questionsPerRound.toString(); roundsText = it.rounds.toString() }
+    }
+    val questionsPerRound = questionsPerRoundText.toIntOrNull()?.coerceIn(1, 100) ?: 5
+    val rounds = roundsText.toIntOrNull()?.coerceIn(1, 20) ?: 1
     DisposableEffect(roomCode, syncAttempt) {
         val playerRegistration = roomCode?.let { code -> RoomStore.listen(code, user?.uid ?: "") { players = it } }
         val sessionRegistration = roomCode?.let { code -> RoomStore.listenSession(code, onError = { errorMessage = it }) { session = it } }
@@ -1853,14 +1870,21 @@ fun RoomScreen(onBack: () -> Unit, onAccount: () -> Unit, onGlobalMix: () -> Uni
             Row(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) { Text("${packIcon(session?.packId ?: selectedPack)}  PACK: ${packLabel(session?.packId ?: selectedPack)}", color = packColor(session?.packId ?: selectedPack), fontWeight = FontWeight.Black, fontSize = 13.sp, modifier = Modifier.weight(1f)); Text(if (SettingsStore.read(context).sound) "♫ MUSIC ON" else "♫ MUSIC OFF", color = if (SettingsStore.read(context).sound) Neon else Muted, fontWeight = FontWeight.Bold, fontSize = 10.sp) }
             if (session?.hostUid == user.uid) {
                 Text("CHOOSE YOUR PACK", color = Muted, fontWeight = FontWeight.Bold, fontSize = 12.sp, letterSpacing = 1.4.sp, modifier = Modifier.padding(top = 4.dp, bottom = 8.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("general" to "General", "movies" to "Movies", "music" to "Music").forEach { (id, label) ->
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    items(privatePacks) { id ->
                         val active = selectedPack == id
-                        Text("${packIcon(id)} $label", color = if (active) Black else packColor(id), fontWeight = FontWeight.Bold, fontSize = 11.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).background(if (active) Neon else Surface).clickable { selectedPack = id; RoomStore.setPack(roomCode ?: "", user, id) { errorMessage = it ?: "" } }.padding(vertical = 13.dp))
+                        Text("${packIcon(id)} ${packLabel(id)}", color = if (active) Black else packColor(id), fontWeight = FontWeight.Bold, fontSize = 11.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.clip(RoundedCornerShape(14.dp)).background(if (active) Neon else Surface).clickable { selectedPack = id; RoomStore.setPack(roomCode ?: "", user, id) { errorMessage = it ?: "" } }.padding(horizontal = 14.dp, vertical = 13.dp))
                     }
                 }
-                Text("${selectedPack.replaceFirstChar { it.uppercase() }} pack · 5 questions", color = Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 7.dp, bottom = 10.dp))
-                NrgButton(text = "START ${selectedPack.uppercase()} MATCH", onClick = { PackHistoryStore.mark(context, selectedPack); RoomStore.start(roomCode ?: "", user, QuestionBank.load(context, selectedPack).take(5), selectedPack) { errorMessage = it ?: "" } }, modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp))
+                Text("GAME SETTINGS", color = Muted, fontWeight = FontWeight.Bold, fontSize = 11.sp, letterSpacing = 1.2.sp, modifier = Modifier.padding(top = 16.dp, bottom = 8.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(value = questionsPerRoundText, onValueChange = { questionsPerRoundText = it.filter(Char::isDigit).take(3) }, label = { Text("Questions / round") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f), colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Neon, unfocusedBorderColor = Muted, focusedLabelColor = Neon, cursorColor = Neon, focusedTextColor = Ink, unfocusedTextColor = Ink))
+                    OutlinedTextField(value = roundsText, onValueChange = { roundsText = it.filter(Char::isDigit).take(2) }, label = { Text("Rounds") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f), colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Neon, unfocusedBorderColor = Muted, focusedLabelColor = Neon, cursorColor = Neon, focusedTextColor = Ink, unfocusedTextColor = Ink))
+                }
+                Text("Use 1–100 questions per round and 1–20 rounds.", color = Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
+                NrgButton(text = "SAVE GAME SETTINGS", enabled = questionsPerRoundText.isNotBlank() && roundsText.isNotBlank(), onClick = { questionsPerRoundText = questionsPerRound.toString(); roundsText = rounds.toString(); RoomStore.setGameSettings(roomCode ?: "", user, questionsPerRound, rounds) { errorMessage = it ?: "Game settings saved." } }, modifier = Modifier.fillMaxWidth().padding(top = 10.dp))
+                Text("${packLabel(selectedPack)} pack · $questionsPerRound questions × $rounds ${if (rounds == 1) "round" else "rounds"} · ${questionsPerRound * rounds} total", color = Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp, bottom = 10.dp))
+                NrgButton(text = "START ${selectedPack.uppercase()} MATCH", onClick = { PackHistoryStore.mark(context, selectedPack); RoomStore.start(roomCode ?: "", user, QuestionBank.load(context, selectedPack, limit = questionsPerRound * rounds), selectedPack, questionsPerRound, rounds) { errorMessage = it ?: "" } }, modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp))
             }
             Text("The host starts the shared five-question round.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(bottom = 12.dp))
             NrgButton(text = "LEAVE ROOM", onClick = { roomCode?.let { RoomStore.leave(it, user) }; ActiveRoomStore.clear(context); roomCode = null; players = emptyList(); session = null }, modifier = Modifier.fillMaxWidth())
@@ -1987,7 +2011,7 @@ private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: Li
                 Text("Next Global Mix starts in ${nextGameSeconds}s", color = Muted, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 18.dp))
                 Spacer(Modifier.height(12.dp)); NrgButton(text = "JOIN NEXT GAME", onClick = onNextGame, modifier = Modifier.fillMaxWidth())
             } else if (isHost) {
-                Spacer(Modifier.height(24.dp)); NrgButton(text = if (rematching) "STARTING…" else "REMATCH", enabled = !rematching, onClick = { rematching = true; PackHistoryStore.mark(context, privatePack); RoomStore.rematch(code, user, QuestionBank.load(context, privatePack).take(5), privatePack) { errorMessage = it ?: ""; rematching = false } }, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(24.dp)); NrgButton(text = if (rematching) "STARTING…" else "REMATCH", enabled = !rematching, onClick = { rematching = true; PackHistoryStore.mark(context, privatePack); RoomStore.rematch(code, user, QuestionBank.load(context, privatePack, limit = session.questionsPerRound * session.rounds), privatePack, session.questionsPerRound, session.rounds) { errorMessage = it ?: ""; rematching = false } }, modifier = Modifier.fillMaxWidth())
             }
             if (!global && isHost) Spacer(Modifier.height(10.dp)); NrgButton(text = "LEAVE MATCH", onClick = onLeave, modifier = Modifier.fillMaxWidth())
         }
