@@ -1219,8 +1219,10 @@ fun HighNRGTriviaApp() {
     DisposableEffect(appReady, screen, tab, profileUid, viewingAdminProfile) {
         val menuMusicAllowed = appReady && screen != "game" && screen != "rooms" && screen != "global"
         val gameMusicAllowed = appReady && (screen == "game" || screen == "rooms" || screen == "global")
-        val profileMusicAllowed = menuMusicAllowed && screen == "publicProfile" && viewingAdminProfile && profileUid != signedInUser?.uid
-        if (profileMusicAllowed) EasterEggStore.unlockBananaPancakes(context)
+        val visitingAdmin = screen == "publicProfile" && viewingAdminProfile
+        val ownAdminProfile = screen == "home" && tab == "profile" && isAdminAccount(signedInUser)
+        val profileMusicAllowed = menuMusicAllowed && (visitingAdmin || ownAdminProfile)
+        if (profileMusicAllowed && visitingAdmin && profileUid != signedInUser?.uid) EasterEggStore.unlockBananaPancakes(context)
         MenuMusic.update(context, menuMusicAllowed, if (profileMusicAllowed) R.raw.profile_chilll else R.raw.menu_music)
         GameMusic.update(context, gameMusicAllowed)
         onDispose {
