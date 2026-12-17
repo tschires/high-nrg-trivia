@@ -888,6 +888,13 @@ private object RoomStore {
         }
     }
 
+    fun recoverGlobal(code: String, user: FirebaseUser, onComplete: (String?) -> Unit) {
+        FirebaseFunctions.getInstance().getHttpsCallable("recoverGlobalMix")
+            .call(mapOf("roomId" to code))
+            .addOnSuccessListener { onComplete(null) }
+            .addOnFailureListener { onComplete(friendlyError(it, "Could not resync the live room. Please try again.")) }
+    }
+
     fun listen(code: String, currentUid: String, onPlayers: (List<RoomPlayer>) -> Unit): com.google.firebase.firestore.ListenerRegistration =
         db.collection("rooms").document(code).collection("players").addSnapshotListener { snapshot, _ ->
             val now = System.currentTimeMillis()
@@ -1756,6 +1763,10 @@ private fun GlobalMixScreen(onBack: () -> Unit, onProfile: (String) -> Unit) {
     val roomCode = roomEntry?.code
     var errorMessage by remember { mutableStateOf("") }
     var connectionSeconds by remember(joinAttempt, syncAttempt, roomCode) { mutableIntStateOf(0) }
+    BackHandler {
+        roomCode?.let { code -> user?.let { RoomStore.leave(code, it) } }
+        onBack()
+    }
     LaunchedEffect(user?.uid, joinAttempt) {
         if (user != null) {
             val attempt = joinAttempt
@@ -1829,7 +1840,12 @@ private fun GlobalMixScreen(onBack: () -> Unit, onProfile: (String) -> Unit) {
             session?.let { current ->
                 MultiplayerMatchScreen(code = roomCode, user = user, players = players, session = current,
                     global = true, onProfile = onProfile, onLeave = { RoomStore.leave(roomCode, user); onBack() },
-                    firstQuestionIndex = roomEntry?.firstQuestionIndex ?: 0, onSync = { syncAttempt++ }, onNextGame = {
+                    firstQuestionIndex = roomEntry?.firstQuestionIndex ?: 0, onSync = {
+                        RoomStore.recoverGlobal(roomCode, user) { recoveryError ->
+                            if (!recoveryError.isNullOrBlank()) errorMessage = recoveryError
+                            syncAttempt++
+                        }
+                    }, onNextGame = {
                         RoomStore.leave(roomCode, user)
                         roomEntry = null
                         session = null

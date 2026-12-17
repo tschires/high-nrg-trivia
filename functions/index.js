@@ -346,3 +346,27 @@ exports.leaveGlobalMix = onCall(async (request) => {
     : { playerCount: remaining.size, status: "playing", hostUid: remaining.docs[0].id });
   return { ok: true };
 });
+
+exports.recoverGlobalMix = onCall(async (request) => {
+  if (!request.auth) throw new HttpsError("unauthenticated", "Sign in to recover Global Mix.");
+  const roomId = String(request.data?.roomId || "");
+  if (!roomId.startsWith("GLOBAL-MIX-")) throw new HttpsError("invalid-argument", "Invalid Global Mix room.");
+  const roomRef = db.collection("rooms").doc(roomId);
+  const room = await roomRef.get();
+  if (!room.exists) throw new HttpsError("not-found", "That Global Mix room no longer exists.");
+  await pruneStaleGlobalPlayers(roomRef, room.data());
+  const freshRoom = await roomRef.get();
+  const activePlayers = await roomRef.collection("players").get();
+  const active = activePlayers.docs;
+  if (!active.length) {
+    await roomRef.update({ playerCount: 0, status: "paused", hostUid: "" });
+    return { ok: true, status: "paused" };
+  }
+  const currentHost = freshRoom.get("hostUid") || "";
+  if (!active.some((doc) => doc.id === currentHost)) {
+    await roomRef.update({ playerCount: active.length, status: "playing", hostUid: active[0].id });
+  } else if (Number(freshRoom.get("playerCount") || 0) !== active.length) {
+    await roomRef.update({ playerCount: active.length });
+  }
+  return { ok: true, status: "playing", hostUid: active.some((doc) => doc.id === currentHost) ? currentHost : active[0].id };
+});
