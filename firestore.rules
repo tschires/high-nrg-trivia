@@ -84,6 +84,12 @@ service cloud.firestore {
         allow create, update, delete: if request.auth != null && request.auth.uid == userId;
       }
 
+      match /reactions/{reactionId} {
+        allow read: if request.auth != null;
+        allow create: if request.auth != null && request.resource.data.uid == request.auth.uid;
+        allow update, delete: if false;
+      }
+
       match /answers/{answerId} {
         allow read: if request.auth != null;
         // Answer writes are performed by the secure submitAnswer function.

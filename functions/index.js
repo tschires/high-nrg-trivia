@@ -255,75 +255,53 @@ exports.joinGlobalMix = onCall(async (request) => {
   if (![GLOBAL_MATCH_QUESTIONS, LEGACY_GLOBAL_MATCH_QUESTIONS].includes(questionCount)) {
     throw new HttpsError("invalid-argument", "Global Mix requires 100 questions (5 for older apps).");
   }
-  const canJoin = (room) => ["playing", "paused"].includes(room?.status)
-    && room.questions?.length === questionCount;
-  const firstQuestionForJoin = (room) => Number(room.questionIndex || 0)
-    + (questionCount === GLOBAL_MATCH_QUESTIONS && room.status === "playing" ? 1 : 0);
-
-  const rooms = await db.collection("rooms").where("visibility", "==", "global").get();
-  await Promise.all(rooms.docs.map((room) => pruneStaleGlobalPlayers(room.ref, room.data())));
-  const candidates = rooms.docs
-    .filter((doc) => !forceNew && canJoin(doc.data()) && firstQuestionForJoin(doc.data()) < questionCount)
-    .sort((a, b) => Number(a.data().roomNumber || 0) - Number(b.data().roomNumber || 0));
-
-  // Prefer the player's previous room, including when their slot makes it full.
-  const playerSnapshots = await Promise.all(candidates.map((room) =>
-    room.ref.collection("players").doc(uid).get()
-  ));
-  const previousRooms = [];
-  const otherRooms = [];
-  candidates.forEach((room, index) => {
-    if (playerSnapshots[index].exists) previousRooms.push(room);
-    else if (Number(room.data().playerCount || 0) < MAX_GLOBAL_PLAYERS) otherRooms.push(room);
-  });
-
-  for (const room of [...previousRooms, ...otherRooms]) {
-    const roomRef = room.ref;
-    const playerRef = roomRef.collection("players").doc(uid);
-    const firstQuestionIndex = await db.runTransaction(async (tx) => {
-      const currentRoom = await tx.get(roomRef);
-      const currentPlayer = await tx.get(playerRef);
-      const data = currentRoom.data();
-      if (!canJoin(data)) return null;
-      const firstQuestion = firstQuestionForJoin(data);
-      if (firstQuestion >= questionCount) return null;
-      if (currentPlayer.exists) {
-        tx.update(playerRef, { lastSeenAt: Date.now(), firstQuestionIndex: firstQuestion });
-        if (data.status === "paused") {
-          tx.update(roomRef, { status: "playing", hostUid: uid, startedAt: Date.now() });
-        }
-        return firstQuestion;
-      }
-      const count = Number(data.playerCount || 0);
-      if (count >= MAX_GLOBAL_PLAYERS) return null;
-      const updates = { playerCount: count + 1, status: "playing" };
-      if (!data.hostUid) { updates.hostUid = uid; updates.startedAt = Date.now(); }
-      tx.update(roomRef, updates);
-      tx.set(playerRef, { name, avatar, lastSeenAt: Date.now(), firstQuestionIndex: firstQuestion });
-      return firstQuestion;
-    });
-    if (firstQuestionIndex !== null) {
-      return { roomId: room.id, maxPlayers: MAX_GLOBAL_PLAYERS, firstQuestionIndex };
-    }
-  }
-
-  const nextNumber = rooms.docs.reduce((max, doc) => Math.max(max, Number(doc.data().roomNumber || 0)), 0) + 1;
-  const roomId = `GLOBAL-MIX-${nextNumber}`;
-  const roomRef = db.collection("rooms").doc(roomId);
   const packed = questions.map((question) => ({ category: String(question.category || "General"), text: String(question.text || ""), source: String(question.source || "High NRG Trivia") }));
-  const batch = db.batch();
-  batch.create(roomRef, { hostUid: uid, status: "playing", visibility: "global", roomNumber: nextNumber, playerCount: 1, questionIndex: 0, startedAt: Date.now(), questions: packed, createdAt: FieldValue.serverTimestamp() });
-  questions.forEach((question, index) => {
-    const acceptedAnswers = Array.isArray(question.acceptedAnswers)
-      ? question.acceptedAnswers.filter((value) => typeof value === "string" && value.trim()).slice(0, 12)
-      : [];
-    batch.set(roomRef.collection("answerKeys").doc(String(index)), {
-      answer: String(question.answer || ""), acceptedAnswers,
+  const allocatorRef = db.collection("globalMix").doc("allocator");
+  const result = await db.runTransaction(async (tx) => {
+    const allocatorSnap = await tx.get(allocatorRef);
+    const allocator = allocatorSnap.data() || {};
+    const currentRoomId = String(allocator.roomId || "");
+    const currentRoomRef = currentRoomId ? db.collection("rooms").doc(currentRoomId) : null;
+    const currentRoomSnap = currentRoomRef ? await tx.get(currentRoomRef) : null;
+    const currentRoom = currentRoomSnap?.exists ? currentRoomSnap.data() : null;
+    const currentCanJoin = !forceNew && currentRoom && ["playing", "paused"].includes(currentRoom.status)
+      && currentRoom.visibility === "global"
+      && Array.isArray(currentRoom.questions)
+      && currentRoom.questions.length === questionCount
+      && Number(currentRoom.questionIndex || 0) < questionCount
+      && Number(currentRoom.playerCount || 0) < MAX_GLOBAL_PLAYERS;
+
+    if (currentCanJoin && currentRoomRef) {
+      const playerRef = currentRoomRef.collection("players").doc(uid);
+      const playerSnap = await tx.get(playerRef);
+      const firstQuestionIndex = Number(currentRoom.questionIndex || 0) + (currentRoom.status === "playing" && questionCount === GLOBAL_MATCH_QUESTIONS ? 1 : 0);
+      if (firstQuestionIndex >= questionCount) return null;
+      tx.update(currentRoomRef, {
+        playerCount: Number(currentRoom.playerCount || 0) + (playerSnap.exists ? 0 : 1),
+        status: "playing",
+        hostUid: currentRoom.hostUid || uid,
+        startedAt: currentRoom.hostUid ? currentRoom.startedAt : Date.now(),
+      });
+      tx.set(playerRef, { name, avatar, lastSeenAt: Date.now(), firstQuestionIndex }, { merge: true });
+      return { roomId: currentRoomId, maxPlayers: MAX_GLOBAL_PLAYERS, firstQuestionIndex };
+    }
+
+    const nextNumber = Number(allocator.nextNumber || 0) + 1;
+    const roomId = `GLOBAL-MIX-${nextNumber}`;
+    const roomRef = db.collection("rooms").doc(roomId);
+    tx.set(allocatorRef, { roomId, nextNumber, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+    tx.set(roomRef, { hostUid: uid, status: "playing", visibility: "global", roomNumber: nextNumber, playerCount: 1, questionIndex: 0, startedAt: Date.now(), questions: packed, createdAt: FieldValue.serverTimestamp() });
+    questions.forEach((question, index) => {
+      const acceptedAnswers = Array.isArray(question.acceptedAnswers)
+        ? question.acceptedAnswers.filter((value) => typeof value === "string" && value.trim()).slice(0, 12)
+        : [];
+      tx.set(roomRef.collection("answerKeys").doc(String(index)), { answer: String(question.answer || ""), acceptedAnswers });
     });
+    tx.set(roomRef.collection("players").doc(uid), { name, avatar, lastSeenAt: Date.now(), firstQuestionIndex: 0 });
+    return { roomId, maxPlayers: MAX_GLOBAL_PLAYERS, firstQuestionIndex: 0 };
   });
-  batch.set(roomRef.collection("players").doc(uid), { name, avatar, lastSeenAt: Date.now(), firstQuestionIndex: 0 });
-  await batch.commit();
-  return { roomId, maxPlayers: MAX_GLOBAL_PLAYERS, firstQuestionIndex: 0 };
+  if (!result) throw new HttpsError("failed-precondition", "The Global Mix is between rounds. Please try again.");
+  return result;
 });
 
 exports.revealGlobalAnswer = onCall(async (request) => {

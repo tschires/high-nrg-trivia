@@ -851,11 +851,11 @@ private object RoomStore {
     }
 
     fun sendReaction(code: String, user: FirebaseUser, emoji: String) {
-        db.collection("rooms").document(code).collection("reactions").add(mapOf("uid" to user.uid, "name" to (user.displayName ?: "Player"), "emoji" to emoji, "createdAt" to com.google.firebase.firestore.FieldValue.serverTimestamp()))
+        db.collection("rooms").document(code).collection("reactions").add(mapOf("uid" to user.uid, "name" to (user.displayName ?: "Player"), "emoji" to emoji, "createdAt" to com.google.firebase.firestore.FieldValue.serverTimestamp(), "createdAtClient" to System.currentTimeMillis()))
     }
 
     fun listenReactions(code: String, onComplete: (List<RoomReaction>) -> Unit): com.google.firebase.firestore.ListenerRegistration =
-        db.collection("rooms").document(code).collection("reactions").orderBy("createdAt", com.google.firebase.firestore.Query.Direction.DESCENDING).limit(8).addSnapshotListener { snapshot, _ ->
+        db.collection("rooms").document(code).collection("reactions").orderBy("createdAtClient", com.google.firebase.firestore.Query.Direction.DESCENDING).limit(8).addSnapshotListener { snapshot, _ ->
             onComplete(snapshot?.documents?.map { RoomReaction(it.getString("name") ?: "Player", it.getString("emoji") ?: "⚡") }.orEmpty())
         }
 
@@ -1349,7 +1349,7 @@ fun RankingsScreen(onTab: (String) -> Unit, onProfile: (String) -> Unit) {
     val currentUserId = FirebaseAuth.getInstance().currentUser?.uid
     val position = visibleRankings.indexOfFirst { it.uid == currentUserId }.takeIf { it >= 0 }?.plus(1)
     val scoreFor = { entry: CloudRanking -> when (selected) { "local" -> entry.localPoints; "global" -> entry.globalPoints; "weekly" -> entry.weeklyPoints; "monthly" -> entry.monthlyPoints; else -> entry.totalPoints } }
-    Column(Modifier.fillMaxSize().padding(horizontal = 22.dp)) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 22.dp).navigationBarsPadding()) {
         Spacer(Modifier.height(32.dp)); Text("PLAYER RANKINGS", color = Neon, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp)
         Text("Top players\nby season and mode.", color = Ink, fontWeight = FontWeight.ExtraBold, fontSize = 36.sp, lineHeight = 40.sp)
         Spacer(Modifier.height(18.dp)); Text("Track Local, Global Mix, Overall, weekly, and monthly points.", color = Muted)
@@ -1883,7 +1883,7 @@ fun RoomScreen(onBack: () -> Unit, onAccount: () -> Unit, onGlobalMix: () -> Uni
             }
         }
     }
-    Column(Modifier.fillMaxSize().padding(horizontal = 22.dp)) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 22.dp).navigationBarsPadding()) {
         Spacer(Modifier.height(32.dp)); Row(verticalAlignment = Alignment.CenterVertically) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Ink, modifier = Modifier.size(24.dp).clickable { onBack() }); Spacer(Modifier.width(14.dp)); Text("MULTIPLAYER ROOMS", color = Neon, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp) }
         if (user == null) {
             Text("Sign in to play together.", color = Ink, fontWeight = FontWeight.Black, fontSize = 34.sp, lineHeight = 38.sp, modifier = Modifier.padding(top = 22.dp))
@@ -2044,7 +2044,7 @@ private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: Li
         }
     }
     if (global && session.status == "paused") {
-        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(Modifier.fillMaxWidth().navigationBarsPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
             Spacer(Modifier.height(34.dp)); Text("GLOBAL MIX PAUSED", color = Neon, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp)
             Text("Waiting for players…", color = Ink, fontWeight = FontWeight.Black, fontSize = 32.sp, modifier = Modifier.padding(top = 14.dp))
             Text("The game resumes as soon as someone joins.", color = Muted, modifier = Modifier.padding(top = 8.dp))
@@ -2052,7 +2052,7 @@ private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: Li
         return
     }
     if (session.status == "results") {
-        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(Modifier.fillMaxWidth().navigationBarsPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
             Spacer(Modifier.height(24.dp)); Text("MATCH COMPLETE", color = Neon, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp)
             Text(if (global) "Global Mix" else "Room $code", color = Ink, fontWeight = FontWeight.Black, fontSize = 30.sp, modifier = Modifier.padding(top = 12.dp))
             Text("${packIcon(if (global) "general" else privatePack)}  ${packLabel(if (global) "general" else privatePack)} PACK", color = packColor(if (global) "general" else privatePack), fontWeight = FontWeight.Bold, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
@@ -2098,7 +2098,7 @@ private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: Li
             }
         }
     }
-    Column(Modifier.fillMaxWidth()) {
+    Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
         Spacer(Modifier.height(22.dp)); Row(verticalAlignment = Alignment.CenterVertically) { Text(if (global) "GLOBAL MIX" else "ROOM $code", color = Neon, fontWeight = FontWeight.Bold, letterSpacing = 1.4.sp, fontSize = 12.sp, modifier = Modifier.weight(1f)); MusicToggle(); roomRank?.let { Text("LIVE #$it", color = Neon, fontWeight = FontWeight.Bold, fontSize = 11.sp); Spacer(Modifier.width(10.dp)) }; Text("${session.questionIndex + 1} / ${session.questions.size}", color = Muted, fontWeight = FontWeight.Bold); Spacer(Modifier.width(12.dp)); Text("$score pts", color = Ink, fontWeight = FontWeight.Bold) }
         Spacer(Modifier.height(18.dp)); LinearProgressIndicator(progress = { (session.questionIndex + 1f) / session.questions.size }, modifier = Modifier.fillMaxWidth().height(7.dp).clip(CircleShape), color = Neon, trackColor = DarkPurple)
         Text("PLAYING NOW", color = Muted, fontWeight = FontWeight.Bold, fontSize = 10.sp, letterSpacing = 1.2.sp, modifier = Modifier.padding(top = 14.dp))
@@ -2451,7 +2451,7 @@ fun GameScreen(pack: String, daily: Boolean = false, onBack: () -> Unit, onFinis
         }
     }
 
-    Column(Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 22.dp)) {
+    Column(Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 22.dp).navigationBarsPadding()) {
         Spacer(Modifier.height(16.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Ink, modifier = Modifier.size(24.dp).clickable { onBack() })
