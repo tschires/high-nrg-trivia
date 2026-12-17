@@ -1222,8 +1222,7 @@ fun HighNRGTriviaApp() {
         val menuMusicAllowed = appReady && screen != "game" && screen != "rooms" && screen != "global"
         val gameMusicAllowed = appReady && (screen == "game" || screen == "rooms" || screen == "global")
         val visitingAdmin = screen == "publicProfile" && viewingAdminProfile
-        val ownAdminProfile = screen == "home" && tab == "profile" && isAdminAccount(signedInUser)
-        val profileMusicAllowed = menuMusicAllowed && (visitingAdmin || ownAdminProfile)
+        val profileMusicAllowed = menuMusicAllowed && visitingAdmin
         if (profileMusicAllowed && visitingAdmin && profileUid != signedInUser?.uid) EasterEggStore.unlockBananaPancakes(context)
         MenuMusic.update(context, menuMusicAllowed, if (profileMusicAllowed) R.raw.profile_chilll else R.raw.menu_music)
         GameMusic.update(context, gameMusicAllowed)
