@@ -113,6 +113,7 @@ import com.google.android.gms.auth.api.signin.GoogleSignIn
 import com.google.android.gms.auth.api.signin.GoogleSignInOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 import kotlinx.coroutines.withContext
@@ -509,6 +510,7 @@ private object QuestionBank {
             .addOnSuccessListener { snapshot ->
                 val answerPool = local.flatMap { it.answers }.distinct().toMutableList()
                 val published = snapshot.documents.mapNotNull { doc ->
+                    if (doc.getBoolean("deleted") == true) return@mapNotNull null
                     val text = doc.getString("question")?.trim().orEmpty()
                     val answer = doc.getString("answer")?.trim().orEmpty()
                     if (text.isBlank() || answer.isBlank()) return@mapNotNull null
@@ -2457,6 +2459,9 @@ private fun AdminToolsScreen(onBack: () -> Unit) {
     var selectedPublishedId by remember { mutableStateOf("") }
     var selectedPublishedSourceDraftId by remember { mutableStateOf("") }
     var selectedAssetKey by remember { mutableStateOf("") }
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val editScope = androidx.compose.runtime.rememberCoroutineScope()
+    var deleteBuiltIn by remember { mutableStateOf<Map<String, String>?>(null) }
     var pack by remember { mutableStateOf("general") }
     var category by remember { mutableStateOf("General") }
     var question by remember { mutableStateOf("") }
@@ -2496,7 +2501,7 @@ private fun AdminToolsScreen(onBack: () -> Unit) {
                     "answer" to (doc.getString("answer") ?: ""),
                     "aliases" to (doc.getString("aliases") ?: ""),
                     "source" to (doc.getString("source") ?: "High NRG Trivia"),
-                    "status" to "published"
+                    "status" to (if (doc.getBoolean("deleted") == true) "deleted" else "published")
                 )
             }.sortedByDescending { it["id"] }
         }.addOnFailureListener { message = friendlyError(it, "Could not load published questions.") }
@@ -2521,6 +2526,17 @@ private fun AdminToolsScreen(onBack: () -> Unit) {
         } else loadPackConfig(pack)
     }
 
+    if (deleteBuiltIn != null && isAdminAccount(user)) {
+        val entry = deleteBuiltIn!!
+        AlertDialog(onDismissRequest = { deleteBuiltIn = null }, title = { Text("Delete question?") }, text = { Text("Remove this question from the pack?") }, confirmButton = {
+            TextButton(onClick = {
+                val key = entry["sourceKey"].orEmpty()
+                val packId = entry["pack"].orEmpty()
+                db.collection("publishedQuestions").document(QuestionBank.sourceDocumentId(packId, key.substringAfter(":"))).set(mapOf("pack" to packId, "sourceKey" to key, "status" to "published", "deleted" to true)).addOnSuccessListener { message = "Question removed from the pack."; loadDrafts() }.addOnFailureListener { message = friendlyError(it, "Could not delete the question.") }
+                deleteBuiltIn = null
+            }) { Text("DELETE") }
+        }, dismissButton = { TextButton(onClick = { deleteBuiltIn = null }) { Text("CANCEL") } })
+    }
     if (!isAdminAccount(user)) {
         Column(Modifier.fillMaxSize().padding(22.dp)) {
             Spacer(Modifier.height(32.dp)); Row(verticalAlignment = Alignment.CenterVertically) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Ink, modifier = Modifier.size(24.dp).clickable { onBack() }); Spacer(Modifier.width(14.dp)); Text("ADMIN TOOLS", color = Neon, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp) }
@@ -2536,7 +2552,7 @@ private fun AdminToolsScreen(onBack: () -> Unit) {
             listOf("questions" to "QUESTIONS", "packs" to "PACK MANAGER").forEach { (id, label) -> Text(label, color = if (tab == id) Black else Neon, fontWeight = FontWeight.Black, fontSize = 11.sp, modifier = Modifier.clip(RoundedCornerShape(14.dp)).background(if (tab == id) Neon else Surface).clickable { tab = id }.padding(horizontal = 14.dp, vertical = 12.dp)) }
         }
         if (tab == "questions") {
-            LazyColumn(contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 28.dp), modifier = Modifier.weight(1f).padding(top = 12.dp)) {
+            LazyColumn(state = listState, contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 28.dp), modifier = Modifier.weight(1f).padding(top = 12.dp)) {
                 item {
                     Text("PACK", color = Muted, fontWeight = FontWeight.Bold, fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp, bottom = 8.dp))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { items(standardPacks) { id -> Text("${packIcon(id)} ${packLabel(id)}", color = if (pack == id) Black else packColor(id), fontWeight = FontWeight.Bold, fontSize = 10.sp, modifier = Modifier.clip(RoundedCornerShape(12.dp)).background(if (pack == id) Neon else Surface).clickable { pack = id }.padding(horizontal = 10.dp, vertical = 10.dp)) } }
@@ -2550,7 +2566,7 @@ private fun AdminToolsScreen(onBack: () -> Unit) {
                             user.let { current ->
                                 val data = mapOf("pack" to pack, "category" to category.trim(), "question" to question.trim(), "answer" to answer.trim(), "aliases" to aliases.trim(), "source" to source.trim(), "updatedBy" to current!!.uid, "updatedAt" to com.google.firebase.firestore.FieldValue.serverTimestamp())
                                 if (selectedPublishedId.isNotBlank()) {
-                                    db.collection("publishedQuestions").document(selectedPublishedId).set(data + mapOf("status" to "published"), SetOptions.merge()).addOnSuccessListener {
+                                    db.collection("publishedQuestions").document(selectedPublishedId).set(data + mapOf("status" to "published", "deleted" to false), SetOptions.merge()).addOnSuccessListener {
                                         val sourceDraft = selectedPublishedSourceDraftId
                                         val finish = { message = "Published question updated."; selectedPublishedId = ""; selectedPublishedSourceDraftId = ""; question = ""; answer = ""; aliases = ""; category = "General"; source = "High NRG Trivia"; loadDrafts() }
                                         if (sourceDraft.isBlank()) finish() else db.collection("questionDrafts").document(sourceDraft).set(data + mapOf("status" to "published"), SetOptions.merge()).addOnCompleteListener { finish() }
@@ -2579,7 +2595,7 @@ private fun AdminToolsScreen(onBack: () -> Unit) {
                             Row(verticalAlignment = Alignment.CenterVertically) { Text("${packIcon(draft["pack"].orEmpty())} ${packLabel(draft["pack"].orEmpty())}", color = packColor(draft["pack"].orEmpty()), fontWeight = FontWeight.Bold, fontSize = 11.sp, modifier = Modifier.weight(1f)); Text(draft["status"].orEmpty().uppercase(), color = if (draft["status"] == "published") Neon else Muted, fontWeight = FontWeight.Black, fontSize = 10.sp) }
                             Text(draft["question"].orEmpty(), color = Ink, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 8.dp)); Text("Answer: ${draft["answer"].orEmpty()}", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.padding(top = 10.dp)) {
-                                TextButton(onClick = { selectedPublishedId = ""; selectedDraftId = draft["id"].orEmpty(); pack = draft["pack"] ?: "general"; category = draft["category"] ?: "General"; question = draft["question"] ?: ""; answer = draft["answer"] ?: ""; aliases = draft["aliases"] ?: ""; source = draft["source"] ?: "High NRG Trivia" }) { Text("EDIT", color = Neon, fontWeight = FontWeight.Bold) }
+                                TextButton(onClick = { selectedAssetKey = ""; selectedPublishedId = ""; selectedDraftId = draft["id"].orEmpty(); pack = draft["pack"] ?: "general"; category = draft["category"] ?: "General"; question = draft["question"] ?: ""; answer = draft["answer"] ?: ""; aliases = draft["aliases"] ?: ""; source = draft["source"] ?: "High NRG Trivia"; editScope.launch { listState.animateScrollToItem(0) } }) { Text("EDIT", color = Neon, fontWeight = FontWeight.Bold) }
                                 TextButton(onClick = { db.collection("questionDrafts").document(draft["id"].orEmpty()).delete().addOnSuccessListener { message = "Draft deleted."; loadDrafts() }.addOnFailureListener { message = friendlyError(it, "Could not delete the draft.") } }) { Text("DELETE", color = Color(0xFFFF6B6B), fontWeight = FontWeight.Bold) }
                                 if (draft["status"] != "published") TextButton(onClick = {
                                     val published: Map<String, Any> = mapOf("sourceDraftId" to draft["id"].orEmpty(), "pack" to draft["pack"].orEmpty(), "category" to draft["category"].orEmpty(), "question" to draft["question"].orEmpty(), "answer" to draft["answer"].orEmpty(), "aliases" to draft["aliases"].orEmpty(), "source" to draft["source"].orEmpty(), "status" to "published", "publishedAt" to com.google.firebase.firestore.FieldValue.serverTimestamp(), "publishedBy" to user!!.uid)
@@ -2599,29 +2615,31 @@ private fun AdminToolsScreen(onBack: () -> Unit) {
                     val override = publishedQuestions.firstOrNull { it["sourceKey"] == builtIn["sourceKey"] }
                     Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
                         Column(Modifier.padding(14.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) { Text("BUILT-IN", color = Muted, fontWeight = FontWeight.Black, fontSize = 10.sp, modifier = Modifier.weight(1f)); if (override != null) Text("LIVE OVERRIDE", color = Neon, fontWeight = FontWeight.Black, fontSize = 10.sp) }
+                            Row(verticalAlignment = Alignment.CenterVertically) { Text("BUILT-IN", color = Muted, fontWeight = FontWeight.Black, fontSize = 10.sp, modifier = Modifier.weight(1f)); if (override != null) Text(if (override["status"] == "deleted") "REMOVED" else "LIVE OVERRIDE", color = Neon, fontWeight = FontWeight.Black, fontSize = 10.sp) }
                             Text(builtIn["question"].orEmpty(), color = Ink, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 8.dp)); Text("Answer: ${builtIn["answer"].orEmpty()}", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
                             TextButton(onClick = {
-                                val record = override ?: builtIn
+                                val record = override?.takeUnless { it["status"] == "deleted" } ?: builtIn
                                 selectedDraftId = ""
                                 selectedPublishedId = override?.get("id").orEmpty()
                                 selectedPublishedSourceDraftId = override?.get("sourceDraftId").orEmpty()
                                 selectedAssetKey = if (override == null) builtIn["sourceKey"].orEmpty() else ""
                                 pack = record["pack"] ?: pack; category = record["category"] ?: "General"; question = record["question"] ?: ""; answer = record["answer"] ?: ""; aliases = record["aliases"] ?: ""; source = record["source"] ?: "High NRG Trivia"
+                                editScope.launch { listState.animateScrollToItem(0) }
                             }) { Text(if (override == null) "EDIT QUESTION" else "EDIT LIVE VERSION", color = Neon, fontWeight = FontWeight.Bold) }
+                            TextButton(onClick = { deleteBuiltIn = builtIn }) { Text("DELETE", color = Color(0xFFFF6B6B), fontWeight = FontWeight.Bold) }
                         }
                     }
                 }
                 if (publishedQuestions.isNotEmpty()) item {
                     Text("PUBLISHED QUESTIONS", color = Neon, fontWeight = FontWeight.Bold, fontSize = 12.sp, letterSpacing = 1.2.sp, modifier = Modifier.padding(top = 22.dp, bottom = 6.dp))
                 }
-                items(publishedQuestions) { published ->
+                items(publishedQuestions.filter { it["status"] != "deleted" }) { published ->
                     Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
                         Column(Modifier.padding(14.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) { Text("${packIcon(published["pack"].orEmpty())} ${packLabel(published["pack"].orEmpty())}", color = packColor(published["pack"].orEmpty()), fontWeight = FontWeight.Bold, fontSize = 11.sp, modifier = Modifier.weight(1f)); Text("PUBLISHED", color = Neon, fontWeight = FontWeight.Black, fontSize = 10.sp) }
                             Text(published["question"].orEmpty(), color = Ink, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 8.dp)); Text("Answer: ${published["answer"].orEmpty()}", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.padding(top = 10.dp)) {
-                                TextButton(onClick = { selectedDraftId = ""; selectedPublishedId = published["id"].orEmpty(); selectedPublishedSourceDraftId = published["sourceDraftId"].orEmpty(); pack = published["pack"] ?: "general"; category = published["category"] ?: "General"; question = published["question"] ?: ""; answer = published["answer"] ?: ""; aliases = published["aliases"] ?: ""; source = published["source"] ?: "High NRG Trivia" }) { Text("EDIT", color = Neon, fontWeight = FontWeight.Bold) }
+                                TextButton(onClick = { selectedAssetKey = ""; selectedDraftId = ""; selectedPublishedId = published["id"].orEmpty(); selectedPublishedSourceDraftId = published["sourceDraftId"].orEmpty(); pack = published["pack"] ?: "general"; category = published["category"] ?: "General"; question = published["question"] ?: ""; answer = published["answer"] ?: ""; aliases = published["aliases"] ?: ""; source = published["source"] ?: "High NRG Trivia"; editScope.launch { listState.animateScrollToItem(0) } }) { Text("EDIT", color = Neon, fontWeight = FontWeight.Bold) }
                                 TextButton(onClick = {
                                     val sourceDraft = published["sourceDraftId"].orEmpty()
                                     db.collection("publishedQuestions").document(published["id"].orEmpty()).delete().addOnSuccessListener {
