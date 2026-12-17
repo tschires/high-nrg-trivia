@@ -41,6 +41,18 @@ service cloud.firestore {
                             && request.resource.data.toUid == userId;
     }
 
+    match /blocks/{userId}/list/{blockedUid} {
+      allow read, write: if request.auth != null && request.auth.uid == userId;
+    }
+
+    match /playerReports/{reportId} {
+      allow create: if request.auth != null
+                    && request.resource.data.reporterUid == request.auth.uid
+                    && request.resource.data.reportedUid != request.auth.uid;
+      allow read, update, delete: if request.auth != null
+                                  && request.auth.token.email == 'tschires@gmail.com';
+    }
+
     match /roomInvites/{userId}/inbox/{inviteId} {
       allow read, delete: if request.auth != null && request.auth.uid == userId;
       allow create: if request.auth != null

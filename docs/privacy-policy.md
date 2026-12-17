@@ -11,6 +11,7 @@ Depending on the features you use, High NRG Trivia may process:
 - Account information, such as email address and Firebase account identifier.
 - Profile information you choose to provide, such as player name, avatar, age, location, and biography.
 - Game information, including scores, answers, match history, rankings, streaks, achievements, room participation, and friend requests.
+- Safety and moderation information, such as player blocks and reports you submit about profiles or behavior.
 - Technical diagnostics, including crash reports, app performance data, device and app version information, and basic usage diagnostics.
 
 Some settings, avatars, and local game statistics may be stored on your device. Multiplayer profiles, rankings, match history, rooms, and social features use Firebase services.
@@ -24,12 +25,13 @@ We use information to:
 - Secure and operate multiplayer games.
 - Diagnose crashes, improve performance, and fix bugs.
 - Protect the service from abuse and cheating.
+- Review player reports, honor blocks, and keep social features safer.
 
 ## Sharing and service providers
 
 We use Google Firebase services, including Authentication, Cloud Firestore, Cloud Functions, Crashlytics, and Performance Monitoring. These services process information on our behalf to provide the app’s features and diagnostics. We do not sell personal information.
 
-Public profiles may appear in rankings and multiplayer features according to your privacy settings. You control optional profile visibility settings in the app.
+Public profiles may appear in rankings and multiplayer features according to your privacy settings. You control optional profile visibility settings in the app. Block and report actions are private to the reporting player, while reports may be reviewed by the developer for moderation and safety.
 
 ## Retention and deletion
 

@@ -927,6 +927,21 @@ private object FriendsStore {
             "createdAt" to com.google.firebase.firestore.FieldValue.serverTimestamp(), "status" to "open"
         )).addOnSuccessListener { onComplete(null) }.addOnFailureListener { onComplete(friendlyError(it, "Could not send the report. Please try again.")) }
     }
+    fun isBlocked(user: FirebaseUser, uid: String, onComplete: (Boolean) -> Unit) {
+        db.collection("blocks").document(user.uid).collection("list").document(uid).get()
+            .addOnSuccessListener { onComplete(it.exists()) }.addOnFailureListener { onComplete(false) }
+    }
+    fun block(user: FirebaseUser, uid: String, onComplete: (String?) -> Unit) {
+        db.collection("blocks").document(user.uid).collection("list").document(uid)
+            .set(mapOf("uid" to uid, "createdAt" to com.google.firebase.firestore.FieldValue.serverTimestamp()))
+            .addOnSuccessListener { onComplete(null) }.addOnFailureListener { onComplete(friendlyError(it, "Could not block this player.")) }
+    }
+    fun reportPlayer(user: FirebaseUser, uid: String, name: String, reason: String, onComplete: (String?) -> Unit) {
+        db.collection("playerReports").add(mapOf(
+            "reporterUid" to user.uid, "reportedUid" to uid, "reportedName" to name,
+            "reason" to reason, "createdAt" to com.google.firebase.firestore.FieldValue.serverTimestamp(), "status" to "open"
+        )).addOnSuccessListener { onComplete(null) }.addOnFailureListener { onComplete(friendlyError(it, "Could not send the player report.")) }
+    }
 }
 
 private object RoomStore {
@@ -1855,9 +1870,12 @@ private fun PublicProfileScreen(uid: String, onBack: () -> Unit) {
     var isFriend by remember(uid) { mutableStateOf(false) }
     var friendship by remember(uid) { mutableStateOf<FriendProfile?>(null) }
     var message by remember(uid) { mutableStateOf("") }
+    var blocked by remember(uid) { mutableStateOf(false) }
+    var blockDialog by remember(uid) { mutableStateOf(false) }
+    var reportDialog by remember(uid) { mutableStateOf(false) }
     LaunchedEffect(uid) {
         FriendsStore.loadPublicProfile(uid) { profile = it; loading = false }
-        currentUser?.let { FriendsStore.isFriend(it, uid) { isFriend = it }; FriendsStore.loadFriendship(it, uid) { friendship = it } }
+        currentUser?.let { FriendsStore.isFriend(it, uid) { isFriend = it }; FriendsStore.loadFriendship(it, uid) { friendship = it }; FriendsStore.isBlocked(it, uid) { blocked = it } }
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 22.dp)) {
         Spacer(Modifier.height(32.dp)); Row(verticalAlignment = Alignment.CenterVertically) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Ink, modifier = Modifier.size(24.dp).clickable { onBack() }); Spacer(Modifier.width(14.dp)); Text("PLAYER PROFILE", color = Neon, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp) }
@@ -1912,10 +1930,17 @@ private fun PublicProfileScreen(uid: String, onBack: () -> Unit) {
             }
             NrgButton(text = "SHARE PROFILE / INVITE TO PLAY", onClick = { shareProfile(context, player.uid, player.name) }, modifier = Modifier.fillMaxWidth().padding(top = 14.dp))
             if (currentUser != null && currentUser.uid != uid) {
-                if (isFriend) Text("FRIENDS • PLAY TO GROW YOUR BOND", color = Neon, fontWeight = FontWeight.Bold, fontSize = 12.sp, modifier = Modifier.padding(top = 18.dp))
+                if (blocked) Text("PLAYER BLOCKED", color = Coral, fontWeight = FontWeight.Bold, fontSize = 12.sp, modifier = Modifier.padding(top = 18.dp))
+                else if (isFriend) Text("FRIENDS • PLAY TO GROW YOUR BOND", color = Neon, fontWeight = FontWeight.Bold, fontSize = 12.sp, modifier = Modifier.padding(top = 18.dp))
                 else NrgButton(text = "ADD FRIEND", onClick = { FriendsStore.sendRequest(currentUser, FriendProfile(player.uid, player.name, player.avatar), context) { message = it ?: "Friend request sent!" } }, modifier = Modifier.fillMaxWidth().padding(top = 18.dp))
+                Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(onClick = { blockDialog = true }, modifier = Modifier.weight(1f), colors = ButtonDefaults.outlinedButtonColors(contentColor = Coral)) { Text(if (blocked) "BLOCKED" else "BLOCK") }
+                    OutlinedButton(onClick = { reportDialog = true }, modifier = Modifier.weight(1f), colors = ButtonDefaults.outlinedButtonColors(contentColor = Muted)) { Text("REPORT") }
+                }
             }
             if (message.isNotBlank()) Text(message, color = Neon, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp))
+            if (blockDialog) AlertDialog(onDismissRequest = { blockDialog = false }, title = { Text("Block ${player.name}?") }, text = { Text("You will stop seeing this player in your social views.") }, confirmButton = { TextButton(onClick = { FriendsStore.block(currentUser!!, player.uid) { message = it ?: "Player blocked."; blocked = it == null; blockDialog = false } }) { Text("BLOCK", color = Coral) } }, dismissButton = { TextButton(onClick = { blockDialog = false }) { Text("CANCEL") } })
+            if (reportDialog) AlertDialog(onDismissRequest = { reportDialog = false }, title = { Text("Report player") }, text = { Text("Report this player for harassment, spam, cheating, or inappropriate content?") }, confirmButton = { TextButton(onClick = { FriendsStore.reportPlayer(currentUser!!, player.uid, player.name, "Player profile or behavior") { message = it ?: "Report sent."; reportDialog = false } }) { Text("REPORT", color = Coral) } }, dismissButton = { TextButton(onClick = { reportDialog = false }) { Text("CANCEL") } })
         }
         Spacer(Modifier.weight(1f)); Spacer(Modifier.height(24.dp))
     }
@@ -2558,11 +2583,15 @@ private fun AdminToolsScreen(onBack: () -> Unit) {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { items(standardPacks) { id -> Text("${packIcon(id)} ${packLabel(id)}", color = if (pack == id) Black else packColor(id), fontWeight = FontWeight.Bold, fontSize = 10.sp, modifier = Modifier.clip(RoundedCornerShape(12.dp)).background(if (pack == id) Neon else Surface).clickable { pack = id }.padding(horizontal = 10.dp, vertical = 10.dp)) } }
                     OutlinedTextField(value = category, onValueChange = { category = it }, label = { Text("Category") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 14.dp), colors = fieldColors)
                     OutlinedTextField(value = question, onValueChange = { question = it }, label = { Text("Question") }, minLines = 3, modifier = Modifier.fillMaxWidth().padding(top = 10.dp), colors = fieldColors)
+                    val normalizedQuestion = question.trim().lowercase()
+                    val duplicateQuestion = builtInQuestions.any { it["question"].orEmpty().trim().lowercase() == normalizedQuestion } || drafts.any { it["question"].orEmpty().trim().lowercase() == normalizedQuestion && it["id"] != selectedDraftId }
+                    if (normalizedQuestion.length >= 12 && duplicateQuestion) Text("This question already exists in this pack.", color = Coral, fontSize = 11.sp, modifier = Modifier.padding(top = 5.dp))
                     OutlinedTextField(value = answer, onValueChange = { answer = it }, label = { Text("Correct answer") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 10.dp), colors = fieldColors)
+                    if (answer.trim().length < 2 && answer.isNotBlank()) Text("Add a complete correct answer.", color = Coral, fontSize = 11.sp, modifier = Modifier.padding(top = 5.dp))
                     OutlinedTextField(value = aliases, onValueChange = { aliases = it }, label = { Text("Accepted answers") }, placeholder = { Text("telegraph, the telegraph") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 10.dp), colors = fieldColors)
                     OutlinedTextField(value = source, onValueChange = { source = it }, label = { Text("Source / note") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 10.dp), colors = fieldColors)
                     Spacer(Modifier.height(12.dp)); Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        NrgButton(text = if (selectedPublishedId.isNotBlank()) "UPDATE PUBLISHED" else if (selectedAssetKey.isNotBlank()) "PUBLISH EDIT" else if (selectedDraftId.isBlank()) "SAVE DRAFT" else "UPDATE DRAFT", enabled = question.isNotBlank() && answer.isNotBlank(), onClick = {
+                        NrgButton(text = if (selectedPublishedId.isNotBlank()) "UPDATE PUBLISHED" else if (selectedAssetKey.isNotBlank()) "PUBLISH EDIT" else if (selectedDraftId.isBlank()) "SAVE DRAFT" else "UPDATE DRAFT", enabled = question.trim().length >= 12 && answer.trim().length >= 2 && !duplicateQuestion, onClick = {
                             user.let { current ->
                                 val data = mapOf("pack" to pack, "category" to category.trim(), "question" to question.trim(), "answer" to answer.trim(), "aliases" to aliases.trim(), "source" to source.trim(), "updatedBy" to current!!.uid, "updatedAt" to com.google.firebase.firestore.FieldValue.serverTimestamp())
                                 if (selectedPublishedId.isNotBlank()) {

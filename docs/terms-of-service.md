@@ -19,6 +19,10 @@ You are responsible for activity under your account. Do not:
 
 We may restrict or remove accounts, profiles, rooms, scores, or content that violate these terms or threaten the service.
 
+## Safety tools
+
+You can block another player to stop seeing them in supported social views, or report a player profile or behavior for review. Do not submit knowingly false or abusive reports. We may use reports and related account information to investigate abuse, cheating, spam, or other safety concerns.
+
 ## User content
 
 You retain ownership of profile content you submit. You grant High NRG Trivia permission to store and display that content as needed to operate profiles, rankings, multiplayer rooms, friends, and invites. Do not upload content you do not have permission to use.
