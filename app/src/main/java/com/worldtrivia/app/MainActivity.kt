@@ -365,26 +365,37 @@ private object MenuMusic {
 
 private object GameMusic {
     private var player: MediaPlayer? = null
+    private var wantsToPlay = false
+    private var trackIndex = 0
+    private val tracks = listOf(R.raw.game_music, R.raw.menu_music, R.raw.profile_chilll)
 
     fun update(context: Context, enabled: Boolean) {
+        wantsToPlay = enabled
         if (!enabled || !SettingsStore.read(context).sound) {
             stop()
             return
         }
-        if (player?.isPlaying != true) {
-            player?.release()
-            player = MediaPlayer.create(context.applicationContext, R.raw.game_music)?.apply {
-                isLooping = true
-                start()
-            }
-        }
+        if (player == null) startCurrent(context.applicationContext)
         val volume = .28f * SettingsStore.read(context).musicVolume
         player?.setVolume(volume, volume)
     }
 
+    private fun startCurrent(context: Context) {
+        player?.release()
+        player = MediaPlayer.create(context, tracks[trackIndex])?.apply {
+            setOnCompletionListener {
+                trackIndex = (trackIndex + 1) % tracks.size
+                if (wantsToPlay && SettingsStore.read(context).sound) startCurrent(context)
+            }
+            val volume = .28f * SettingsStore.read(context).musicVolume
+            setVolume(volume, volume)
+            start()
+        }
+    }
+
     fun pause() { player?.pause() }
-    fun resume(context: Context) { if (SettingsStore.read(context).sound && player != null) player?.start() }
-    fun stop() { player?.release(); player = null }
+    fun resume(context: Context) { if (wantsToPlay && SettingsStore.read(context).sound) { if (player == null) startCurrent(context.applicationContext) else player?.start() } }
+    fun stop() { player?.release(); player = null; wantsToPlay = false; trackIndex = 0 }
 }
 
 @Composable
