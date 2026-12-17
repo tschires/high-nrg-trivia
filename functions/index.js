@@ -257,6 +257,13 @@ exports.joinGlobalMix = onCall(async (request) => {
   }
   const packed = questions.map((question) => ({ category: String(question.category || "General"), text: String(question.text || ""), source: String(question.source || "High NRG Trivia") }));
   const allocatorRef = db.collection("globalMix").doc("allocator");
+  const allocatorBefore = await allocatorRef.get();
+  const existingRoomId = String(allocatorBefore.get("roomId") || "");
+  if (existingRoomId) {
+    const existingRoomRef = db.collection("rooms").doc(existingRoomId);
+    const existingRoom = await existingRoomRef.get();
+    if (existingRoom.exists) await pruneStaleGlobalPlayers(existingRoomRef, existingRoom.data());
+  }
   const result = await db.runTransaction(async (tx) => {
     const allocatorSnap = await tx.get(allocatorRef);
     const allocator = allocatorSnap.data() || {};

@@ -90,6 +90,18 @@ service cloud.firestore {
         allow update, delete: if false;
       }
 
+      match /chat/{messageId} {
+        allow read: if request.auth != null;
+        allow create: if request.auth != null
+                      && request.resource.data.uid == request.auth.uid
+                      && request.resource.data.text is string
+                      && request.resource.data.text.size() > 0
+                      && request.resource.data.text.size() <= 240
+                      && (!request.resource.data.announcement
+                          || get(/databases/$(database)/documents/rooms/$(roomId)).data.hostUid == request.auth.uid);
+        allow update, delete: if false;
+      }
+
       match /answers/{answerId} {
         allow read: if request.auth != null;
         // Answer writes are performed by the secure submitAnswer function.
