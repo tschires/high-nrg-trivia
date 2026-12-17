@@ -192,6 +192,12 @@ private data class PublicProfile(
 )
 private data class Achievement(val title: String, val detail: String, val unlocked: Boolean, val badge: String)
 
+private object EasterEggStore {
+    private const val PREFS = "high_nrg_easter_eggs"
+    fun bananaPancakes(context: Context): Boolean = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("banana_pancakes", false)
+    fun unlockBananaPancakes(context: Context) { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("banana_pancakes", true).apply() }
+}
+
 private fun matchDate(timestamp: Long): String = if (timestamp <= 0L) "Just now" else SimpleDateFormat("MMM d", Locale.getDefault()).format(Date(timestamp))
 
 private fun shareProfile(context: Context, uid: String, name: String) {
@@ -253,14 +259,15 @@ private fun shareResults(context: Context, score: Int, correct: Int, total: Int,
     }
 }
 
-private fun achievements(stats: PlayerStats, recentPacks: Set<String> = emptySet()): List<Achievement> = listOf(
+private fun achievements(stats: PlayerStats, recentPacks: Set<String> = emptySet(), bananaPancakes: Boolean = false): List<Achievement> = listOf(
     Achievement("FIRST SPARK", "Finish your first match", stats.games >= 1, "⚡"),
     Achievement("BRAIN BUZZ", "Answer 10 questions correctly", stats.correct >= 10, "🧠"),
     Achievement("PERFECT ROUND", "Get every answer right", stats.games > 0 && stats.correct > 0 && stats.correct == stats.answered, "💎"),
     Achievement("10-GAME STREAK", "Build a 10-game streak", stats.streak >= 10, "🔥"),
     Achievement("GLOBAL CHAMPION", "Earn 1,000 online points", stats.globalPoints >= 1000, "🏆"),
     Achievement("MOVIE BUFF", "Finish a Movies pack match", "movies" in recentPacks, "🎬"),
-    Achievement("SCIENCE MASTER", "Finish a Science pack match", "science" in recentPacks, "🧪")
+    Achievement("SCIENCE MASTER", "Finish a Science pack match", "science" in recentPacks, "🧪"),
+    Achievement("BANANA PANCAKES", "Discover the profile music easter egg", bananaPancakes, "🍌")
 )
 
 private fun profileTitle(stats: PlayerStats): String = when {
@@ -331,16 +338,18 @@ private object Feedback {
 private object MenuMusic {
     private var player: MediaPlayer? = null
     private var wantsToPlay = false
+    private var currentTrack = 0
 
-    fun update(context: Context, enabled: Boolean) {
+    fun update(context: Context, enabled: Boolean, track: Int = R.raw.menu_music) {
         wantsToPlay = enabled
         if (!enabled || !SettingsStore.read(context).sound) {
             stop()
             return
         }
-        if (player?.isPlaying != true) {
+        if (player == null || currentTrack != track) {
             player?.release()
-            player = MediaPlayer.create(context.applicationContext, R.raw.menu_music)?.apply {
+            currentTrack = track
+            player = MediaPlayer.create(context.applicationContext, track)?.apply {
                 isLooping = true
                 start()
             }
@@ -360,6 +369,7 @@ private object MenuMusic {
     fun stop() {
         player?.release()
         player = null
+        currentTrack = 0
     }
 }
 
@@ -1197,10 +1207,12 @@ fun HighNRGTriviaApp() {
         delay(4000)
         appReady = true
     }
-    DisposableEffect(appReady, screen) {
+    DisposableEffect(appReady, screen, tab, profileUid) {
         val menuMusicAllowed = appReady && screen != "game" && screen != "rooms" && screen != "global"
         val gameMusicAllowed = appReady && (screen == "game" || screen == "rooms" || screen == "global")
-        MenuMusic.update(context, menuMusicAllowed)
+        val profileMusicAllowed = menuMusicAllowed && screen == "publicProfile" && profileUid.isNotBlank() && profileUid != signedInUser?.uid
+        if (profileMusicAllowed) EasterEggStore.unlockBananaPancakes(context)
+        MenuMusic.update(context, menuMusicAllowed, if (profileMusicAllowed) R.raw.profile_chilll else R.raw.menu_music)
         GameMusic.update(context, gameMusicAllowed)
         onDispose {
             if (!menuMusicAllowed) MenuMusic.stop()
@@ -1661,14 +1673,14 @@ fun ProfileScreen(onTab: (String) -> Unit, onSettings: () -> Unit, onAvatar: () 
                     Column(Modifier.padding(horizontal = 18.dp, vertical = 12.dp)) {
                         Text("BADGES & ACHIEVEMENTS", color = Neon, fontWeight = FontWeight.Black, fontSize = 14.sp, letterSpacing = 1.2.sp)
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 12.dp)) {
-                            items(achievements(stats, PackHistoryStore.recent(context).toSet())) { achievement ->
+                            items(achievements(stats, PackHistoryStore.recent(context).toSet(), EasterEggStore.bananaPancakes(context))) { achievement ->
                                 Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(76.dp).alpha(if (achievement.unlocked) 1f else 0.38f)) {
                                     Box(Modifier.size(50.dp).clip(CircleShape).background(if (achievement.unlocked) Purple else DarkPurple), contentAlignment = Alignment.Center) { Text(achievement.badge, fontSize = 24.sp) }
                                     Text(achievement.title, color = if (achievement.unlocked) Ink else Muted, fontWeight = FontWeight.Bold, fontSize = 9.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.padding(top = 5.dp))
                                 }
                             }
                         }
-                        achievements(stats, PackHistoryStore.recent(context).toSet()).forEach { achievement ->
+                        achievements(stats, PackHistoryStore.recent(context).toSet(), EasterEggStore.bananaPancakes(context)).forEach { achievement ->
                             Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) { Text(achievement.badge, fontSize = 18.sp, modifier = Modifier.width(30.dp).alpha(if (achievement.unlocked) 1f else 0.35f)); Column { Text(achievement.title, color = if (achievement.unlocked) Ink else Muted, fontWeight = FontWeight.Bold, fontSize = 12.sp); Text(achievement.detail, color = Muted, fontSize = 11.sp) } }
                         }
                     }
