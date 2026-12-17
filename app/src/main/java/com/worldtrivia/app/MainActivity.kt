@@ -133,6 +133,7 @@ private val Surface = Color(0xFF14111A)
 private val Muted = Color(0xFFAAA2B4)
 private val Coral = Neon
 private const val ADMIN_EMAIL = "tschires@gmail.com"
+private const val ADMIN_UID = "Q88EvuZvsuWvLmqsfz1jruQz6Ex1"
 
 private fun isAdminAccount(user: FirebaseUser?): Boolean =
     user?.email?.equals(ADMIN_EMAIL, ignoreCase = true) == true
@@ -1212,7 +1213,7 @@ fun HighNRGTriviaApp() {
     }
     LaunchedEffect(screen, profileUid) {
         if (screen == "publicProfile" && profileUid.isNotBlank()) {
-            FriendsStore.loadPublicProfile(profileUid) { viewingAdminProfile = it?.isAdmin == true }
+            FriendsStore.loadPublicProfile(profileUid) { viewingAdminProfile = it?.isAdmin == true || profileUid == ADMIN_UID }
         } else viewingAdminProfile = false
     }
     DisposableEffect(appReady, screen, tab, profileUid, viewingAdminProfile) {
