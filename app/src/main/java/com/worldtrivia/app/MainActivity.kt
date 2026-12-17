@@ -850,8 +850,8 @@ private object RoomStore {
         db.collection("rooms").document(code).collection("players").document(user.uid).update("lastSeenAt", System.currentTimeMillis())
     }
 
-    fun sendReaction(code: String, user: FirebaseUser, emoji: String) {
-        db.collection("rooms").document(code).collection("reactions").add(mapOf("uid" to user.uid, "name" to (user.displayName ?: "Player"), "emoji" to emoji, "createdAt" to com.google.firebase.firestore.FieldValue.serverTimestamp(), "createdAtClient" to System.currentTimeMillis()))
+    fun sendReaction(code: String, user: FirebaseUser, playerName: String, emoji: String) {
+        db.collection("rooms").document(code).collection("reactions").add(mapOf("uid" to user.uid, "name" to playerName, "emoji" to emoji, "createdAt" to com.google.firebase.firestore.FieldValue.serverTimestamp(), "createdAtClient" to System.currentTimeMillis()))
     }
 
     fun listenReactions(code: String, onComplete: (List<RoomReaction>) -> Unit): com.google.firebase.firestore.ListenerRegistration =
@@ -1289,7 +1289,7 @@ fun HomeScreen(onPlay: (String) -> Unit, onDaily: () -> Unit, onTab: (String) ->
     Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 22.dp).padding(bottom = 10.dp)) { BottomNav(selected = "home", onTab = onTab, badgeCount = inboxCount) }
     if (showOnboarding) {
         AlertDialog(
-            onDismissRequest = { showOnboarding = false },
+            onDismissRequest = { /* Keep the welcome message until LET’S PLAY is pressed. */ },
             title = { Text("Welcome to High NRG Trivia", color = Ink, fontWeight = FontWeight.Black) },
             text = {
                 Column {
@@ -2120,7 +2120,7 @@ private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: Li
         Text("PLAYING NOW", color = Muted, fontWeight = FontWeight.Bold, fontSize = 10.sp, letterSpacing = 1.2.sp, modifier = Modifier.padding(top = 14.dp))
         if (global && firstQuestionIndex > 0) Text("You joined on question ${firstQuestionIndex + 1}.", color = Neon, fontWeight = FontWeight.Bold, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 7.dp)) { items(players) { player -> Row(Modifier.clip(RoundedCornerShape(14.dp)).background(Surface).clickable { onProfile(player.uid) }.padding(horizontal = 9.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) { PlayerAvatar(player.avatar, Modifier.size(26.dp).clip(CircleShape)); Spacer(Modifier.width(6.dp)); Text(player.name.take(12), color = Ink, fontWeight = FontWeight.Bold, fontSize = 11.sp) } } }
-        Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) { Text("QUICK REACTIONS", color = Muted, fontWeight = FontWeight.Bold, fontSize = 10.sp); listOf("⚡", "🔥", "👏", "😅").forEach { emoji -> TextButton(onClick = { RoomStore.sendReaction(code, user, emoji) }) { Text(emoji, fontSize = 18.sp) } } }
+        Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) { Text("QUICK REACTIONS", color = Muted, fontWeight = FontWeight.Bold, fontSize = 10.sp); listOf("⚡", "🔥", "👏", "😅").forEach { emoji -> TextButton(onClick = { RoomStore.sendReaction(code, user, ProfileStore.name(context), emoji) }) { Text(emoji, fontSize = 18.sp) } } }
         if (reactions.isNotEmpty()) Text(reactions.take(3).joinToString("  ") { "${it.emoji} ${it.name.take(8)}" }, color = Muted, fontSize = 10.sp)
         Spacer(Modifier.height(30.dp)); Text(question.category, color = Coral, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp); Spacer(Modifier.height(10.dp)); Text(question.text, color = Ink, fontWeight = FontWeight.ExtraBold, fontSize = 27.sp, lineHeight = 33.sp)
         Spacer(Modifier.height(22.dp)); OutlinedTextField(value = typedAnswer, onValueChange = { typedAnswer = it }, enabled = !submitted && timeLeft > 0, modifier = Modifier.fillMaxWidth(), label = { Text("Type your answer") }, singleLine = true, colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Neon, unfocusedBorderColor = Muted, focusedLabelColor = Neon, cursorColor = Neon, focusedTextColor = Ink, unfocusedTextColor = Ink))
