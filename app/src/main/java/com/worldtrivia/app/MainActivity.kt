@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -77,6 +78,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -84,6 +86,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.shadow
@@ -121,6 +125,7 @@ import kotlin.coroutines.resume
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.io.File
@@ -169,7 +174,6 @@ private data class ProfilePrivacy(val publicProfile: Boolean, val showAge: Boole
 private data class CloudRanking(val uid: String, val name: String, val localPoints: Int, val globalPoints: Int, val totalPoints: Int, val weeklyPoints: Int, val monthlyPoints: Int, val avatar: String)
 private data class MatchRecord(val mode: String, val score: Int, val correct: Int, val total: Int, val createdAt: Long)
 private data class FriendActivity(val name: String, val text: String, val createdAt: Long)
-private data class RoomReaction(val name: String, val emoji: String)
 private data class RoomChatMessage(val uid: String, val name: String, val text: String, val announcement: Boolean = false, val createdAt: Long = 0L)
 private data class FriendProfile(val uid: String, val name: String, val avatar: String, val matchesPlayed: Int = 0, val online: Boolean = false, val sharedPoints: Int = 0) {
     val friendshipLevel: Int get() = (1 + matchesPlayed / 5).coerceAtMost(10)
@@ -338,6 +342,7 @@ private object Feedback {
     fun tap(context: Context) = play(context, R.raw.tap, .65f)
     fun correct(context: Context) = play(context, R.raw.correct, 1f)
     fun incorrect(context: Context) = play(context, R.raw.incorrect, .85f)
+    fun preview(context: Context) = tap(context)
 }
 
 private object MenuMusic {
@@ -375,6 +380,17 @@ private object MenuMusic {
         player?.release()
         player = null
         currentTrack = 0
+    }
+
+    fun preview(context: Context) {
+        if (!SettingsStore.read(context).sound || SettingsStore.read(context).musicVolume <= 0f) return
+        MediaPlayer.create(context.applicationContext, R.raw.menu_music)?.apply {
+            isLooping = false
+            val volume = .32f * SettingsStore.read(context).musicVolume
+            setVolume(volume, volume)
+            setOnCompletionListener { it.release() }
+            start()
+        }
     }
 }
 
@@ -980,15 +996,6 @@ private object RoomStore {
         db.collection("rooms").document(code).collection("players").document(user.uid).update("lastSeenAt", System.currentTimeMillis())
     }
 
-    fun sendReaction(code: String, user: FirebaseUser, playerName: String, emoji: String) {
-        db.collection("rooms").document(code).collection("reactions").add(mapOf("uid" to user.uid, "name" to playerName, "emoji" to emoji, "createdAt" to com.google.firebase.firestore.FieldValue.serverTimestamp(), "createdAtClient" to System.currentTimeMillis()))
-    }
-
-    fun listenReactions(code: String, onComplete: (List<RoomReaction>) -> Unit): com.google.firebase.firestore.ListenerRegistration =
-        db.collection("rooms").document(code).collection("reactions").orderBy("createdAtClient", com.google.firebase.firestore.Query.Direction.DESCENDING).limit(8).addSnapshotListener { snapshot, _ ->
-            onComplete(snapshot?.documents?.map { RoomReaction(it.getString("name") ?: "Player", it.getString("emoji") ?: "⚡") }.orEmpty())
-        }
-
     fun sendChat(code: String, user: FirebaseUser, playerName: String, text: String, announcement: Boolean = false, reaction: Boolean = false, onComplete: (String?) -> Unit = {}) {
         db.collection("rooms").document(code).collection("chat").add(mapOf(
             "uid" to user.uid, "name" to playerName, "text" to text.trim(), "announcement" to announcement, "reaction" to reaction,
@@ -1278,7 +1285,8 @@ fun HighNRGTriviaApp() {
         } else when (screen) {
             "game" -> GameScreen(pack = selectedPack, daily = dailyChallenge, onBack = { screen = "home" }, onFinish = { score, correct, total, bonus -> resultScore = score; resultCorrect = correct; resultTotal = total; resultBonus = bonus; screen = "results" })
             "results" -> ResultsScreen(score = resultScore, correct = resultCorrect, total = resultTotal, mode = if (dailyChallenge) "daily" else "local", bonusXp = resultBonus, onReplay = { screen = "game" }, onHome = { dailyChallenge = false; screen = "home" })
-            "settings" -> SettingsScreen(onBack = { screen = "home" })
+            "settings" -> SettingsScreen(onBack = { screen = "home" }, onWhatsNew = { screen = "whatsNew" })
+            "whatsNew" -> WhatsNewScreen(onBack = { screen = "settings" })
             "packs" -> PackStoreScreen(onBack = { screen = "home" })
             "avatar" -> AvatarScreen(onBack = { screen = "home" })
             "auth" -> AuthScreen(onBack = { screen = "home" })
@@ -1318,7 +1326,7 @@ private fun LaunchScreen() {
     Column(Modifier.fillMaxSize().padding(30.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
         Image(painter = painterResource(com.worldtrivia.app.R.drawable.high_nrg_icon), contentDescription = "High NRG Trivia", modifier = Modifier.size(210.dp))
         Spacer(Modifier.height(28.dp)); Text("HIGH NRG TRIVIA", color = Neon, fontWeight = FontWeight.Black, letterSpacing = 2.2.sp, fontSize = 18.sp)
-        Spacer(Modifier.height(8.dp)); Text("GET READY TO PLAY", color = Muted, fontWeight = FontWeight.Bold, letterSpacing = 1.4.sp, fontSize = 11.sp)
+        Spacer(Modifier.height(8.dp)); Text(when { progress < .35f -> "WARMING UP THE QUESTION ENGINE"; progress < .75f -> "CHARGING THE LIVE ROOMS"; else -> "ALMOST READY TO PLAY" }, color = Muted, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp, fontSize = 11.sp)
         Spacer(Modifier.height(30.dp)); LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().height(8.dp).clip(CircleShape), color = Neon, trackColor = DarkPurple)
     }
 }
@@ -1364,6 +1372,7 @@ fun HomeScreen(onPlay: (String) -> Unit, onDaily: () -> Unit, onTab: (String) ->
     val signedInUser = FirebaseAuth.getInstance().currentUser
     var showOnboarding by remember { mutableStateOf(!context.getSharedPreferences("high_nrg_onboarding", Context.MODE_PRIVATE).getBoolean("seen", false)) }
     var inboxCount by remember { mutableIntStateOf(0) }
+    var dailyRemaining by remember { mutableLongStateOf(0L) }
     val liveRankings by produceState<List<CloudRanking>>(initialValue = emptyList()) {
         ProfileCloudStore.loadRankings { value = it }
     }
@@ -1377,6 +1386,16 @@ fun HomeScreen(onPlay: (String) -> Unit, onDaily: () -> Unit, onTab: (String) ->
                 delay(10_000)
             }
         } else inboxCount = 0
+    }
+    LaunchedEffect(Unit) {
+        while (true) {
+            val next = Calendar.getInstance().apply {
+                add(Calendar.DAY_OF_YEAR, 1)
+                set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+            }.timeInMillis
+            dailyRemaining = (next - System.currentTimeMillis()).coerceAtLeast(0L)
+            delay(1_000)
+        }
     }
     Box(Modifier.fillMaxSize()) {
     LazyColumn(modifier = Modifier.fillMaxSize().padding(horizontal = 22.dp).padding(bottom = 105.dp)) {
@@ -1399,14 +1418,14 @@ fun HomeScreen(onPlay: (String) -> Unit, onDaily: () -> Unit, onTab: (String) ->
             Spacer(Modifier.height(26.dp))
             NrgButton(text = "PLAY LOCAL MATCH  →", onClick = { onPlay("general") }, modifier = Modifier.fillMaxWidth())
             Spacer(Modifier.height(12.dp))
-            Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Purple), modifier = Modifier.fillMaxWidth()) { Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text("DAILY CHALLENGE", color = Neon, fontWeight = FontWeight.Black, fontSize = 12.sp); Text("One General round · +250 bonus XP", color = Ink, fontWeight = FontWeight.Bold, fontSize = 14.sp); Text("Come back every day for a fresh goal.", color = Muted, fontSize = 11.sp) }; TextButton(onClick = onDaily) { Text("PLAY", color = Neon, fontWeight = FontWeight.Black) } } }
+            Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Purple), modifier = Modifier.fillMaxWidth()) { Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text("DAILY CHALLENGE", color = Neon, fontWeight = FontWeight.Black, fontSize = 12.sp); Text("One General round · +250 bonus XP", color = Ink, fontWeight = FontWeight.Bold, fontSize = 14.sp); Text("New challenge in ${dailyRemaining / 3_600_000L}h ${((dailyRemaining / 60_000L) % 60).toString().padStart(2, '0')}m", color = Muted, fontSize = 11.sp) }; TextButton(onClick = onDaily) { Text("PLAY", color = Neon, fontWeight = FontWeight.Black) } } }
             Spacer(Modifier.height(28.dp))
             Text("GLOBAL MULTIPLAYER", fontWeight = FontWeight.Bold, color = Muted, fontSize = 12.sp, letterSpacing = 1.4.sp)
             Spacer(Modifier.height(10.dp))
             Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Purple), modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(20.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Groups, contentDescription = null, tint = Neon)
+                        Icon(Icons.Default.Groups, contentDescription = "Global multiplayer", tint = Neon)
                         Spacer(Modifier.width(8.dp)); Text("GLOBAL MIX", color = Neon, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                         Spacer(Modifier.weight(1f)); Text("LIVE NOW", color = Neon, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     }
@@ -1878,10 +1897,11 @@ private fun PublicProfileScreen(uid: String, onBack: () -> Unit) {
     var isFriend by remember(uid) { mutableStateOf(false) }
     var friendship by remember(uid) { mutableStateOf<FriendProfile?>(null) }
     var message by remember(uid) { mutableStateOf("") }
+    var loadAttempt by remember(uid) { mutableIntStateOf(0) }
     var blocked by remember(uid) { mutableStateOf(false) }
     var blockDialog by remember(uid) { mutableStateOf(false) }
     var reportDialog by remember(uid) { mutableStateOf(false) }
-    LaunchedEffect(uid) {
+    LaunchedEffect(uid, loadAttempt) {
         FriendsStore.loadPublicProfile(uid) { profile = it; loading = false }
         currentUser?.let { FriendsStore.isFriend(it, uid) { isFriend = it }; FriendsStore.loadFriendship(it, uid) { friendship = it }; FriendsStore.isBlocked(it, uid) { blocked = it } }
     }
@@ -1893,6 +1913,7 @@ private fun PublicProfileScreen(uid: String, onBack: () -> Unit) {
         } else if (profile == null) {
             Text("Profile unavailable", color = Ink, fontWeight = FontWeight.Black, fontSize = 30.sp, modifier = Modifier.padding(top = 30.dp))
             Text("This profile may be private, or there may be a connection problem. Please try again.", color = Muted, modifier = Modifier.padding(top = 8.dp))
+            NrgButton(text = "TRY AGAIN", onClick = { loading = true; loadAttempt++ }, modifier = Modifier.fillMaxWidth().padding(top = 18.dp))
         } else {
             val player = profile!!
             Card(shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth().padding(top = 24.dp)) {
@@ -2190,6 +2211,7 @@ private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: Li
     var progressionError by remember(code, session.startedAt, session.hostUid) { mutableStateOf("") }
     var reportOpen by remember { mutableStateOf(false) }
     var reportMessage by remember { mutableStateOf("") }
+    var leaveDialog by remember { mutableStateOf(false) }
     var chatMessages by remember(code) { mutableStateOf<List<RoomChatMessage>>(emptyList()) }
     var chatInput by remember(code) { mutableStateOf("") }
     var announcementInput by remember(code) { mutableStateOf("") }
@@ -2317,7 +2339,7 @@ private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: Li
                     }
                 }, modifier = Modifier.fillMaxWidth())
             }
-            if (!global && isHost) Spacer(Modifier.height(10.dp)); NrgButton(text = "LEAVE MATCH", onClick = onLeave, modifier = Modifier.fillMaxWidth())
+            if (!global && isHost) Spacer(Modifier.height(10.dp)); NrgButton(text = "LEAVE MATCH", onClick = { leaveDialog = true }, modifier = Modifier.fillMaxWidth())
         }
         return
     }
@@ -2402,6 +2424,7 @@ private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: Li
         Spacer(Modifier.height(22.dp)); if (global) Text(if (everyoneAnswered || timeLeft == 0) "Waiting for the next question…" else "The next question starts when everyone answers or time runs out.", color = Muted, fontSize = 12.sp) else if (isHost) NrgButton(text = if (session.questionIndex == session.questions.lastIndex) "FINISH MATCH" else "NEXT QUESTION", onClick = {
             RoomStore.advance(code, session).addOnFailureListener { errorMessage = it.localizedMessage ?: "Could not advance the match." }
         }, modifier = Modifier.fillMaxWidth()) else Text("Waiting for the host to advance the round…", color = Muted, fontSize = 12.sp)
+        NrgButton(text = "LEAVE MATCH", onClick = { leaveDialog = true }, modifier = Modifier.fillMaxWidth().padding(top = 10.dp))
         if (reportOpen) {
             AlertDialog(
                 onDismissRequest = { reportOpen = false },
@@ -2416,6 +2439,14 @@ private fun MultiplayerMatchScreen(code: String, user: FirebaseUser, players: Li
             )
         }
         if (reportMessage.isNotBlank()) Text(reportMessage, color = Neon, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
+        if (leaveDialog) AlertDialog(
+            onDismissRequest = { leaveDialog = false },
+            title = { Text("Leave this match?", color = Ink, fontWeight = FontWeight.Black) },
+            text = { Text("Your current progress will not be saved, and you may not be able to rejoin this question.", color = Muted) },
+            confirmButton = { TextButton(onClick = { leaveDialog = false; onLeave() }) { Text("LEAVE", color = Coral, fontWeight = FontWeight.Bold) } },
+            dismissButton = { TextButton(onClick = { leaveDialog = false }) { Text("STAY", color = Ink, fontWeight = FontWeight.Bold) } },
+            containerColor = Surface
+        )
     }
 }
 
@@ -2427,7 +2458,7 @@ private suspend fun com.google.android.gms.tasks.Task<*>.awaitErrorMessage(fallb
     }
 
 @Composable
-fun SettingsScreen(onBack: () -> Unit) {
+fun SettingsScreen(onBack: () -> Unit, onWhatsNew: () -> Unit) {
     val context = LocalContext.current
     var settings by remember { mutableStateOf(SettingsStore.read(context)) }
     var privacy by remember { mutableStateOf(PrivacyStore.read(context)) }
@@ -2444,8 +2475,19 @@ fun SettingsScreen(onBack: () -> Unit) {
                 Slider(value = settings.musicVolume, onValueChange = { SettingsStore.setMusicVolume(context, it); settings = settings.copy(musicVolume = it); MenuMusic.update(context, true) }, enabled = settings.sound, valueRange = 0f..1f, colors = SliderDefaults.colors(thumbColor = Neon, activeTrackColor = Neon, inactiveTrackColor = DarkPurple, disabledThumbColor = Muted, disabledActiveTrackColor = DarkPurple, disabledInactiveTrackColor = DarkPurple))
                 Text("Effects volume  ${(settings.effectsVolume * 100).toInt()}%", color = Ink, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
                 Slider(value = settings.effectsVolume, onValueChange = { SettingsStore.setEffectsVolume(context, it); settings = settings.copy(effectsVolume = it) }, enabled = settings.sound, valueRange = 0f..1f, colors = SliderDefaults.colors(thumbColor = Neon, activeTrackColor = Neon, inactiveTrackColor = DarkPurple, disabledThumbColor = Muted, disabledActiveTrackColor = DarkPurple, disabledInactiveTrackColor = DarkPurple))
+                Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { MenuMusic.preview(context) }, enabled = settings.sound && settings.musicVolume > 0f, modifier = Modifier.weight(1f), colors = ButtonDefaults.outlinedButtonColors(contentColor = Neon)) { Text("PREVIEW MUSIC", fontSize = 10.sp) }
+                    OutlinedButton(onClick = { Feedback.preview(context) }, enabled = settings.sound && settings.effectsVolume > 0f, modifier = Modifier.weight(1f), colors = ButtonDefaults.outlinedButtonColors(contentColor = Neon)) { Text("PREVIEW EFFECT", fontSize = 10.sp) }
+                }
                 Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text("Haptic feedback", color = Ink, fontWeight = FontWeight.Bold); Text("Vibration for taps and answers", color = Muted, fontSize = 12.sp) }; Switch(checked = settings.haptics, onCheckedChange = { SettingsStore.setHaptics(context, it); settings = settings.copy(haptics = it) }, colors = SwitchDefaults.colors(checkedThumbColor = Black, checkedTrackColor = Neon, uncheckedThumbColor = Muted, uncheckedTrackColor = DarkPurple)) }
                 Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text("Notifications", color = Ink, fontWeight = FontWeight.Bold); Text("Friend requests and private-room invites", color = Muted, fontSize = 12.sp) }; Switch(checked = settings.notifications, onCheckedChange = { enabled -> SettingsStore.setNotifications(context, enabled); settings = settings.copy(notifications = enabled); FirebaseAuth.getInstance().currentUser?.let { user -> if (enabled) FirebaseMessaging.getInstance().token.addOnSuccessListener { token -> FirebaseFirestore.getInstance().collection("profiles").document(user.uid).set(mapOf("notificationToken" to token), SetOptions.merge()) } else { FirebaseMessaging.getInstance().deleteToken(); FirebaseFirestore.getInstance().collection("profiles").document(user.uid).set(mapOf("notificationToken" to com.google.firebase.firestore.FieldValue.delete()), SetOptions.merge()) } } }, colors = SwitchDefaults.colors(checkedThumbColor = Black, checkedTrackColor = Neon, uncheckedThumbColor = Muted, uncheckedTrackColor = DarkPurple)) }
+            }
+        }
+        Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth().padding(top = 14.dp)) {
+            Column(Modifier.padding(18.dp)) {
+                Text("NEW IN HIGH NRG", color = Neon, fontWeight = FontWeight.Black, fontSize = 16.sp)
+                Text("See the latest features and polish updates.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp, bottom = 10.dp))
+                NrgButton(text = "WHAT’S NEW", onClick = onWhatsNew, modifier = Modifier.fillMaxWidth())
             }
         }
         Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth().padding(top = 14.dp)) {
@@ -2472,6 +2514,34 @@ fun SettingsScreen(onBack: () -> Unit) {
             }
         }
         Spacer(Modifier.height(24.dp)); Text("Settings are saved on this phone.", color = Muted, fontSize = 12.sp); Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun WhatsNewScreen(onBack: () -> Unit) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 22.dp).verticalScroll(rememberScrollState())) {
+        Spacer(Modifier.height(32.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Ink, modifier = Modifier.size(24.dp).clickable { onBack() })
+            Spacer(Modifier.width(14.dp)); Text("WHAT’S NEW", color = Neon, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp)
+        }
+        Text("Fresh energy.", color = Ink, fontWeight = FontWeight.Black, fontSize = 36.sp, modifier = Modifier.padding(top = 24.dp))
+        Text("The latest High NRG Trivia improvements.", color = Muted, fontSize = 15.sp, modifier = Modifier.padding(top = 6.dp))
+        listOf(
+            "💬" to ("Quick reactions in chat" to "Reactions now appear in the room chat with the sender’s name."),
+            "🛡️" to ("Safer social play" to "Block and report players directly from public profiles."),
+            "✏️" to ("Better question tools" to "Admin question editing now catches duplicates and incomplete answers."),
+            "🎵" to ("Sound previews" to "Preview music and effects from Settings before starting a game."),
+            "⚡" to ("Smoother live games" to "Improved reconnecting, answer reveals, and player status updates.")
+        ).forEach { (icon, item) ->
+            Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth().padding(top = 14.dp)) {
+                Row(Modifier.padding(16.dp), verticalAlignment = Alignment.Top) {
+                    Text(icon, fontSize = 25.sp, modifier = Modifier.semantics { contentDescription = item.first })
+                    Spacer(Modifier.width(14.dp)); Column { Text(item.first, color = Ink, fontWeight = FontWeight.Black, fontSize = 16.sp); Text(item.second, color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp)) }
+                }
+            }
+        }
+        Spacer(Modifier.height(30.dp))
     }
 }
 
@@ -2738,6 +2808,8 @@ fun ResultsScreen(score: Int, correct: Int, total: Int, mode: String, bonusXp: I
     val projectedXp = statsBeforeSave.xp + xpEarned
     val levelAfter = (projectedXp / 1000) + 1
     val leveledUp = levelAfter > statsBeforeSave.level
+    val animatedScore by animateIntAsState(score, animationSpec = tween(900), label = "score count")
+    val animatedXp by animateIntAsState(xpEarned, animationSpec = tween(900), label = "xp count")
     LaunchedEffect(score, correct, total) {
         StatsStore.record(context, score, correct, total, mode)
         if (bonusXp > 0) StatsStore.addBonusXp(context, bonusXp)
@@ -2747,14 +2819,14 @@ fun ResultsScreen(score: Int, correct: Int, total: Int, mode: String, bonusXp: I
     Column(Modifier.fillMaxSize().padding(horizontal = 22.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Spacer(Modifier.height(62.dp)); Text("ROUND COMPLETE", color = Neon, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp)
         Text("You brought the\nenergy.", color = Ink, fontWeight = FontWeight.Black, fontSize = 38.sp, lineHeight = 42.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-        Spacer(Modifier.height(28.dp)); Box(Modifier.size(140.dp).clip(CircleShape).background(Neon), contentAlignment = Alignment.Center) { Text(score.toString(), color = Black, fontWeight = FontWeight.Black, fontSize = 42.sp) }
+        Spacer(Modifier.height(28.dp)); Box(Modifier.size(140.dp).clip(CircleShape).background(Neon), contentAlignment = Alignment.Center) { Text(animatedScore.toString(), color = Black, fontWeight = FontWeight.Black, fontSize = 42.sp) }
         Text("POINTS", color = Muted, fontWeight = FontWeight.Bold, fontSize = 12.sp, letterSpacing = 1.5.sp)
         Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth().padding(top = 26.dp)) { Row(Modifier.padding(20.dp), horizontalArrangement = Arrangement.SpaceEvenly) { Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) { Text("$correct / $total", color = Neon, fontWeight = FontWeight.Black, fontSize = 22.sp); Text("Correct", color = Muted, fontSize = 12.sp) }; Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) { Text("${if (total == 0) 0 else correct * 100 / total}%", color = Neon, fontWeight = FontWeight.Black, fontSize = 22.sp); Text("Accuracy", color = Muted, fontSize = 12.sp) } } }
         Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Surface), modifier = Modifier.fillMaxWidth().padding(top = 14.dp)) {
             Column(Modifier.padding(18.dp)) {
                 Text("PROGRESS UPDATE", color = Neon, fontWeight = FontWeight.Black, fontSize = 14.sp, letterSpacing = 1.2.sp)
                 Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Column { Text("+${xpEarned} XP", color = Ink, fontWeight = FontWeight.Black, fontSize = 20.sp); Text("EARNED THIS GAME", color = Muted, fontWeight = FontWeight.Bold, fontSize = 9.sp) }
+                    Column { Text("+${animatedXp} XP", color = Ink, fontWeight = FontWeight.Black, fontSize = 20.sp); Text("EARNED THIS GAME", color = Muted, fontWeight = FontWeight.Bold, fontSize = 9.sp) }
                     Column(horizontalAlignment = Alignment.End) { Text("${statsBeforeSave.level} → $levelAfter", color = Neon, fontWeight = FontWeight.Black, fontSize = 20.sp); Text("RANK LEVEL", color = Muted, fontWeight = FontWeight.Bold, fontSize = 9.sp) }
                 }
                 Text("STREAK: ${statsBeforeSave.streak} → ${statsBeforeSave.streak + 1}", color = Muted, fontWeight = FontWeight.Bold, fontSize = 12.sp, modifier = Modifier.padding(top = 14.dp))
@@ -2858,7 +2930,7 @@ fun GameScreen(pack: String, daily: Boolean = false, onBack: () -> Unit, onFinis
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Ink, modifier = Modifier.size(24.dp).clickable { onBack() })
             Spacer(Modifier.weight(1f)); MusicToggle(); if (combo > 1) Text("COMBO x$combo", color = Neon, fontWeight = FontWeight.Black, fontSize = 10.sp, modifier = Modifier.padding(end = 8.dp)); Text("ROUND ${questionIndex + 1} / ${questions.size}", color = Muted, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-            Spacer(Modifier.width(14.dp)); Icon(Icons.Default.EmojiEvents, contentDescription = null, tint = Coral); Spacer(Modifier.width(5.dp)); Text("$score", fontWeight = FontWeight.Bold, color = Ink)
+            Spacer(Modifier.width(14.dp)); Icon(Icons.Default.EmojiEvents, contentDescription = "Current score", tint = Coral); Spacer(Modifier.width(5.dp)); Text("$score", fontWeight = FontWeight.Bold, color = Ink)
         }
         Spacer(Modifier.height(22.dp)); LinearProgressIndicator(progress = { (questionIndex + 1f) / questions.size }, modifier = Modifier.fillMaxWidth().height(7.dp).clip(CircleShape), color = Neon, trackColor = DarkPurple)
         Spacer(Modifier.height(42.dp)); Text(question.category, color = Coral, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp, fontSize = 13.sp)
@@ -2917,7 +2989,7 @@ fun GameScreen(pack: String, daily: Boolean = false, onBack: () -> Unit, onFinis
         } else {
             LinearProgressIndicator(progress = { timeLeft / 30f }, modifier = Modifier.fillMaxWidth().height(8.dp).clip(CircleShape), color = if (timeLeft <= 5) Coral else Neon, trackColor = DarkPurple)
             Spacer(Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Default.Timer, contentDescription = null, tint = if (timeLeft <= 5) Coral else Neon, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("$timeLeft seconds", color = if (timeLeft <= 5) Coral else Muted, fontWeight = if (timeLeft <= 5) FontWeight.Bold else FontWeight.Normal, fontSize = 13.sp); Spacer(Modifier.weight(1f)); Text("LOCAL ROUND", color = Muted, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
+            Row(verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Default.Timer, contentDescription = "Time remaining", tint = if (timeLeft <= 5) Coral else Neon, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("$timeLeft seconds", color = if (timeLeft <= 5) Coral else Muted, fontWeight = if (timeLeft <= 5) FontWeight.Bold else FontWeight.Normal, fontSize = 13.sp); Spacer(Modifier.weight(1f)); Text("LOCAL ROUND", color = Muted, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
         }
         Spacer(Modifier.height(24.dp))
     }
